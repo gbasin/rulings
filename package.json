@@ -1,0 +1,51 @@
+{
+  "name": "rulings",
+  "version": "0.1.0",
+  "description": "Git-backed immutable decision ledger with local hybrid search and MCP server for AI coding agents",
+  "license": "MIT",
+  "author": "Gary Basin",
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "bin": {
+    "rulings": "./bin/rulings.mjs",
+    "rulings-mcp": "./bin/rulings-mcp.mjs"
+  },
+  "exports": {
+    ".": "./src/index.mjs",
+    "./lib/*": "./src/lib/*.mjs",
+    "./cli": "./bin/rulings.mjs",
+    "./mcp": "./bin/rulings-mcp.mjs"
+  },
+  "files": [
+    "bin/",
+    "src/",
+    "LICENSE",
+    "README.md"
+  ],
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "keywords": [
+    "ai-agents",
+    "mcp",
+    "decisions",
+    "adr",
+    "rulings",
+    "hybrid-search",
+    "onnx",
+    "git"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/gbasin/rulings.git"
+  },
+  "homepage": "https://github.com/gbasin/rulings#readme",
+  "bugs": {
+    "url": "https://github.com/gbasin/rulings/issues"
+  },
+  "dependencies": {
+    "@huggingface/transformers": "^4.3.2"
+  }
+}
