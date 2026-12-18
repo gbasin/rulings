@@ -9,8 +9,8 @@
     "node": ">=20"
   },
   "bin": {
-    "rulings": "./bin/rulings.mjs",
-    "rulings-mcp": "./bin/rulings-mcp.mjs"
+    "rulings": "bin/rulings.mjs",
+    "rulings-mcp": "bin/rulings-mcp.mjs"
   },
   "exports": {
     ".": "./src/index.mjs",
@@ -39,7 +39,7 @@
   ],
   "repository": {
     "type": "git",
-    "url": "https://github.com/gbasin/rulings.git"
+    "url": "git+https://github.com/gbasin/rulings.git"
   },
   "homepage": "https://github.com/gbasin/rulings#readme",
   "bugs": {
