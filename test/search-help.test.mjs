@@ -16,7 +16,7 @@ function mockedCli(t, repoSource, searchSource) {
   writeFileSync(join(dir, 'src/lib/search.mjs'), searchSource);
   const [maj, min] = process.versions.node.split('.').map(Number);
   const permFlag = (maj > 22 || (maj === 22 && min >= 13)) ? '--permission' : '--experimental-permission';
-  return (...args) => spawnSync(process.execPath, [permFlag, '--allow-fs-read=' + dir, join(dir, 'bin/rulings.mjs'), ...args], {
+  return (...args) => spawnSync(process.execPath, [permFlag, '--no-warnings', '--allow-fs-read=' + dir, join(dir, 'bin/rulings.mjs'), ...args], {
     cwd: dir, env: {}, encoding: 'utf8'
   });
 }
