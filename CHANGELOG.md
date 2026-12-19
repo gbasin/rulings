@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.3](https://github.com/gbasin/rulings/compare/v0.2.2...v0.2.3) (2026-12-19)
+
+
+### Bug Fixes
+
+* **readme:** shorter README with a how-it-works diagram and an agent clip ([#8](https://github.com/gbasin/rulings/issues/8)) ([ae29222](https://github.com/gbasin/rulings/commit/ae2922238fe233479c79397241e8d2265cc9b36a))
+
 ## [0.2.2](https://github.com/gbasin/rulings/compare/v0.2.1...v0.2.2) (2026-12-19)
 
 
