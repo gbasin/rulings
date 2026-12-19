@@ -1,21 +1,22 @@
 # rulings
 
-A decision ledger for AI coding agents. You answer a question once, and every later agent session finds that answer before it asks again.
+`rulings` saves decisions you make with AI coding agents so the next session can look them up before asking you again.
+
+Say you told Claude Code to stick with Postgres until you outgrow it. A week later, Codex wants to add Pinecone for retrieval. It can find your original answer, see the question you answered and check whether the decision still stands.
 
 ![rulings demo: record a decision, find it later with different wording, and fail the check when a ruling is rewritten](demo/demo.gif)
 
-A new agent session cannot see the chat where you chose a database, a merge policy or the launch scope, so it asks again. Notes files do not fix this, because agents edit them.
+You choose which decisions should carry over between sessions. Each one gets its own Markdown file in a Git repository you control. You can read the files yourself, share them with your team and check whether anyone has rewritten a decision.
 
-`rulings` stores each decision as a Markdown file in a Git repository:
-
-- A ruling holds the decider's words and the question they answered, verbatim.
-- After a ruling is committed, only its `status:` header can change. `rulings check` fails on any other edit, in a hook or in CI.
-- Search matches on meaning: "Can I add Pinecone?" finds "Postgres only. No second datastore." It runs on your machine with no API key.
-- An MCP server gives agents `rulings_search` to call before they ask and `rulings_record` to call after you answer.
+`rulings` includes a CLI and an MCP server. Search runs locally by default and needs no API key.
 
 ## Quickstart
 
-Requires Node 20 or later and Git.
+You'll need Node 20 or later and Git configured to make commits.
+
+### 1. Create a repository for your decisions
+
+These commands create a new repository for your decisions. To keep decisions inside an existing repository, run `rulings init` there.
 
 ```sh
 npm install -g rulings
@@ -23,7 +24,11 @@ mkdir decisions && cd decisions
 rulings init
 ```
 
-Record a ruling. Agents normally do this through MCP; by hand it is a JSON file:
+`rulings init` sets up Git if needed and creates two folders. `rulings/` holds decisions. `proposals/` holds suggestions and open questions.
+
+### 2. Record a decision
+
+Your agent can do this for you [through MCP](#connect-your-agent). For now, paste this example into your terminal.
 
 ```sh
 rulings record - --no-push <<'JSON'
@@ -43,32 +48,51 @@ rulings record - --no-push <<'JSON'
 JSON
 ```
 
-Search it with different words:
+This creates a Markdown file and commits it locally. `--no-push` skips the Git push.
+
+If you already have a supported provider key in your environment, recording can send the question, answer and options to that provider to check for one-time approvals. Set `RULINGS_ONE_TIME_GATE=off` to disable that provider check.
+
+### 3. Find the decision
+
+For a quick keyword search without a model download, run:
+
+```sh
+rulings search "Postgres" --no-model
+```
+
+Now try a question that uses different words.
 
 ```sh
 rulings search "can I add Pinecone for retrieval?"
 ```
 
+The first search with the default settings downloads an embedding model (about 520 MB) to `~/.cache/rulings/models`. Later searches can run offline.
+
+Look for the original answer in the results.
+
 ```
-== Ranked candidates for review ==
-- r-20260108-9f8f0e | 2026-01-08 | status: in force
+- r-20260108-d28d23 | 2026-01-08 | status: in force
   words: "Postgres only. No second datastore until we outgrow it"
   question: Which database do we build on?
 ```
 
-The first search downloads the embedding model (about 520 MB) to `~/.cache/rulings/models`. This happens once. Later searches run offline.
+Pinecone never came up in the original conversation. The decision still matters because adding it would introduce a second datastore.
 
-## Use it from an agent
+## Connect your agent
 
-`rulings-mcp` is a stdio MCP server. It starts no daemon and unloads the model after five idle minutes.
+Point each agent at the same decisions repository. Replace `/path/to/decisions` with the absolute path to the folder you created.
 
-Claude Code:
+### Claude Code
+
+Run this command from your project.
 
 ```sh
 claude mcp add rulings -- rulings-mcp --repo /path/to/decisions
 ```
 
-Any other MCP client:
+### Other MCP clients
+
+If your client uses an `mcpServers` configuration, add this entry.
 
 ```json
 {
@@ -81,7 +105,9 @@ Any other MCP client:
 }
 ```
 
-Then tell your agents when to use it. Add this to `AGENTS.md` or `CLAUDE.md`:
+### Tell your agent when to use it
+
+Add these instructions to your project's `AGENTS.md` or `CLAUDE.md`.
 
 ```markdown
 Before you ask me to decide something, call `rulings_search`. If a ruling in force
@@ -90,22 +116,37 @@ hold in future sessions, call `rulings_record` with my exact words and the exact
 question I answered.
 ```
 
+If you're keeping the repository local, add this instruction too.
+
+```markdown
+Set `no_push` to `true` when you call `rulings_record`, `rulings_lean`
+or `rulings_status`.
+```
+
+Start a new session. Ask your agent whether it can add Pinecone for retrieval. Check that it finds and cites the Postgres decision.
+
+### Available tools
+
 | Tool | Purpose |
 | --- | --- |
 | `rulings_search` | Find standing rulings on a subject |
-| `rulings_show` | Read one ruling or proposal by id |
+| `rulings_show` | Read one ruling or proposal by ID |
 | `rulings_record` | Record a binding ruling |
-| `rulings_lean` | File a non-binding lean or open question under `proposals/` |
+| `rulings_lean` | File a non-binding preference or open question under `proposals/` |
 | `rulings_status` | Change a ruling's status, for example `superseded by <id>` |
 | `rulings_audit` | Report supersession chains, holds, conflicts and likely one-time approvals |
 
-## What a ruling looks like
+`rulings-mcp` communicates over stdio. It starts no background daemon and unloads the model after five idle minutes.
+
+## What gets saved
+
+A ruling keeps the words you used, the question you answered and any options you were shown. Here's an excerpt from the file the quickstart creates.
 
 ```markdown
 ---
 status: in force
 ---
-# Ruling r-20260108-9f8f0e
+# Ruling r-20260108-d28d23
 
 Ruled 2026-01-08 by Alice, by picking an option an agent wrote.
 
@@ -123,33 +164,76 @@ Ruled 2026-01-08 by Alice, by picking an option an agent wrote.
 - Add Redis for queues now
 ```
 
-`kind` is `picked` when the decider chose an option an agent wrote, and `typed` when the words are their own. `session` and `message` point back to where the decision was made.
+The file also includes a `Record` section. Its `session` and `message` fields point back to the conversation where you made the decision.
 
-To change a decision, record a new ruling with `--supersedes <id>`. The old one stays on file with the status `superseded by <new id>`.
+The `kind` field tells you who wrote the answer. `typed` means you wrote it yourself. `picked` means you chose an option the agent wrote.
 
-`rulings record` commits the file. With an `origin` remote it also pushes to `main` and retries on conflict, so several agents can write to one ledger. Pass `--no-push` to commit only.
+### When you change your mind
 
-### Keeping one-off approvals out
+Record a new ruling with `--supersedes <id>`. `rulings` commits the new decision and changes the old one's status to `superseded by <new id>`. You can still read the original decision.
 
-An approval such as "yes, merge that PR" applies once and should not be stored as a standing ruling. When a provider key is set, `rulings record` asks a model whether the exchange is a one-time approval and refuses it unless you pass `--allow-one-time`. With no key the gate is skipped.
+### When you haven't decided yet
 
-## Search
+Use `rulings lean` to save a preference or an open question. Agents can find it in search results, but it never counts as a binding decision.
 
-The default mode needs no key. It combines local embeddings (`nomic-ai/nomic-embed-text-v1.5`, ONNX) with BM25 keyword scores using Reciprocal Rank Fusion.
+### When an approval applies only once
 
-A provider can then judge the local shortlist. Set a key and choose the approach:
+"Yes, merge that PR" shouldn't become a standing instruction to merge PRs.
+
+`rulings record` checks for common one-time approvals locally. If a supported provider key is available, it also asks a model to review the exchange by default.
+
+Use `--allow-one-time` to override both checks when the answer really is a standing decision.
+
+## Share decisions with your team
+
+Give your agents access to the same Git repository.
+
+By default, `rulings record` commits locally and tries to push the current branch to `origin`. If another writer has pushed first, it fetches their changes, rebases and retries.
+
+If the push fails, the local commit remains. Use `--no-push` when you want to commit locally without attempting a push.
+
+## Check for rewritten decisions
+
+Run `rulings check` to compare each ruling with the commit that first added it. The check fails if someone changes the original words, question, options or source references.
+
+You can change a ruling's status without rewriting the decision itself.
+
+To run the check in GitHub Actions, include these steps in your workflow.
+
+```yaml
+- uses: actions/checkout@v4
+  with:
+    fetch-depth: 0   # check compares each ruling with the commit that added it
+- run: npx rulings check
+```
+
+The check needs the repository's history to find the original commits.
+
+## Search options
+
+The default search combines two ways of finding a decision. Keyword search looks for matching words. An embedding model looks for similar meaning.
+
+Under the hood, `rulings` combines BM25 and local embeddings (`nomic-ai/nomic-embed-text-v1.5`, ONNX) using Reciprocal Rank Fusion.
+
+You can also send search candidates to a provider for a second ranking pass. Set the provider's API key and choose an approach with `--approach`.
 
 | Approach | Ranking | Key |
 | --- | --- | --- |
-| `jev-hybrid` | Local shortlist, then [Jev](https://typesafe.ai) scores each ruling as a probability that it bears on the question | `TYPESAFE_API_KEY` |
-| `anthropic-hybrid` | Local shortlist, then a Claude model reranks | `ANTHROPIC_API_KEY` |
-| `openai-hybrid` | Local shortlist, then any OpenAI-compatible model reranks | `OPENAI_API_KEY` |
+| `jev-hybrid` | [Jev](https://typesafe.ai) scores how relevant each ruling on the local shortlist is to your question | `TYPESAFE_API_KEY` |
+| `anthropic-hybrid` | A Claude model reranks the local shortlist | `ANTHROPIC_API_KEY` |
+| `openai-hybrid` | An OpenAI-compatible model reranks the local shortlist | `OPENAI_API_KEY` |
 | `local-hybrid` (default) | Local embeddings and BM25 only | none |
-| `jev-triple` | Jev scores the full ledger in three passes, with no local embeddings | `TYPESAFE_API_KEY` |
+| `jev-triple` | Jev starts with the full set of binding rulings and narrows the results over three passes, without local embeddings | `TYPESAFE_API_KEY` |
 
-Jev is the provider this project is tuned and tested against. It returns a calibrated probability per ruling in one batched request and bills input tokens only, about $0.04 per million when this was written. `openai-hybrid` reaches other vendors through `RULINGS_OPENAI_BASE_URL`.
+Jev is the provider this project is tuned and tested against. It returns a probability for each ruling it scores.
 
-Set the default per repository in `rulings.config.json`:
+To use another OpenAI-compatible provider, set `RULINGS_OPENAI_BASE_URL` and select `openai-hybrid`.
+
+### Repository settings
+
+Create `rulings.config.json` in the root of your decisions repository to set defaults for everyone who uses it.
+
+This example uses Jev to rerank local results. It falls back to `jev-triple` if the local embedding dependency is missing.
 
 ```json
 {
@@ -159,7 +243,9 @@ Set the default per repository in `rulings.config.json`:
 }
 ```
 
-## Commands
+The `oneTimeGate` setting controls the provider check when you record a decision. It's independent of your search settings.
+
+## CLI reference
 
 ```
 rulings init [dir]                 create rulings/ and proposals/
@@ -172,13 +258,15 @@ rulings check                      verify that no ruling was rewritten
 rulings audit [--json]             maintenance findings
 ```
 
-Run outside the ledger with `--repo <path>` or `RULINGS_REPO`. Run `rulings --help` for every flag.
+Use `--repo <path>` or set `RULINGS_REPO` to run commands from outside your decisions repository.
 
-## Configuration
+Run `rulings --help` for command usage and flags.
+
+## Environment variables
 
 | Variable | Effect |
 | --- | --- |
-| `RULINGS_REPO` | Path to the ledger |
+| `RULINGS_REPO` | Path to the decisions repository |
 | `RULINGS_MODEL_CACHE_DIR` | Where the embedding model is stored (default `~/.cache/rulings/models`) |
 | `RULINGS_EMBED_LOCAL_ONLY=1` | Never download a model |
 | `RULINGS_EMBED_MODEL` | Use a different embedding model |
@@ -186,17 +274,6 @@ Run outside the ledger with `--repo <path>` or `RULINGS_REPO`. Run `rulings --he
 | `RULINGS_OPENAI_BASE_URL` | Endpoint for OpenAI-compatible providers |
 | `RULINGS_ONE_TIME_GATE` | `auto`, `off`, or a provider name |
 | `RULINGS_MCP_IDLE_UNLOAD_MS` | Idle time before the MCP server unloads the model |
-
-## Enforce immutability in CI
-
-```yaml
-- uses: actions/checkout@v4
-  with:
-    fetch-depth: 0   # check compares each ruling with the commit that added it
-- run: npx rulings check
-```
-
-`rulings check` exits non-zero when the words, question, options or record of any ruling differ from the commit that added it.
 
 ## Development
 
