@@ -70,7 +70,7 @@ Use `rulings lean` to save a preference or an open question. Agents can find it 
 
 ### When an approval applies only once
 
-"Yes, merge that PR" shouldn't become a standing instruction to merge PRs.
+"Yes, merge this PR" shouldn't become a standing instruction to merge PRs.
 
 `rulings record` checks for common one-time approvals locally. If a supported provider key is available, it also asks a model to review the exchange by default.
 

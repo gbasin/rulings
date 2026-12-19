@@ -1,8 +1,8 @@
 # rulings
 
-Your coding agents keep asking questions you already answered. `rulings` saves each decision in your own words, and makes agents look it up before they ask again.
+Your coding agents keep asking questions you already answered. `rulings` saves each decision you make in Git, with the question you answered, and tells agents to look it up before they ask again.
 
-You tell Claude Code to stick with Postgres. A week later a Codex session wants to add Pinecone. It finds this, follows it and tells you which ruling it used:
+You tell Claude Code to stick with Postgres. A week later a Codex session wants to add Pinecone. It finds this ruling, follows it and tells you which one it used. Here is an excerpt:
 
 ```markdown
 ---
@@ -26,22 +26,20 @@ Ruled 2026-01-08 by Alice, by picking an option an agent wrote.
 - Add Redis for queues now
 ```
 
-Each ruling is one Markdown file in a Git repository you control. Search runs on your machine and needs no API key.
+Each ruling is one Markdown file in a Git repository you control. Search runs on your machine by default and needs no API key. The embedding model it uses is a one-time download of about 550 MB.
 
 ## How it works
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/img/how-it-works-dark.svg">
-  <img src="docs/img/how-it-works-light.svg" alt="Your message goes to the agent. The agent searches the ledger: a keyword match and a meaning match are fused into a shortlist, which a provider can rerank. Ranked rulings come back to the agent. If a ruling clearly answers the question, the agent follows it and cites its id. Otherwise it asks you and records your answer in the ledger.">
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/gbasin/rulings/main/docs/img/how-it-works-dark.svg">
+  <img src="https://raw.githubusercontent.com/gbasin/rulings/main/docs/img/how-it-works-light.svg" alt="The agent searches a Git ledger using keywords and local embeddings. An optional provider reranks the matches. The agent reads likely rulings, follows and cites one that clearly applies, or asks you and records a lasting answer.">
 </picture>
 
-1. **Search before asking.** Before the agent asks you to decide something, or makes a product or design choice itself, it searches the ledger.
-2. **Rulings come back.** Search matches on keywords and on meaning, so "add Pinecone" finds "no second datastore". A provider can rerank the shortlist; see [Search](docs/search.md).
-3. **Follow or ask.** If a ruling clearly answers the same question, the agent follows it and cites the id so you can overrule it. In every other case it asks you, then records your answer for the next session.
+1. **Search before deciding.** The agent searches the ledger before it asks you to decide something, and before it makes a product, design or architecture choice itself.
+2. **Read the likely matches.** Search combines a keyword match with a meaning match, so a question about Pinecone can turn up a ruling about a second datastore. The agent opens each likely ruling with `rulings_show` to check its words and status. A provider can rerank the shortlist; see [Search](docs/search.md).
+3. **Follow or ask.** The agent follows a ruling only when it clearly answers the same question and no other ruling conflicts with it or narrows it. It cites the id so you can overrule it. Otherwise it asks you. It records answers that should last, and saves a hedge as a lean that does not bind.
 
-Here is a new Claude Code session answering from a ruling recorded in an earlier one:
-
-![A Claude Code session is asked whether to add Pinecone. It calls rulings, then answers no and cites ruling r-20261201-747c25: Postgres only, no second datastore until we outgrow it.](demo/agent-session.gif)
+The agent does this because your project instructions tell it to. It can still skip a search; see [Known limits](#known-limits).
 
 ## Quickstart
 
@@ -66,10 +64,10 @@ To keep decisions inside an existing repository, run `rulings init` there.
 
 Replace `/path/to/decisions` with the absolute path to the folder you created.
 
-Claude Code:
+Claude Code (`--scope user` makes the ledger available in every project):
 
 ```sh
-claude mcp add rulings -- rulings-mcp --repo /path/to/decisions
+claude mcp add --scope user rulings -- rulings-mcp --repo /path/to/decisions
 ```
 
 Codex:
@@ -77,6 +75,8 @@ Codex:
 ```sh
 codex mcp add rulings -- rulings-mcp --repo /path/to/decisions
 ```
+
+`codex exec` cancels tool calls it cannot ask you about. See [Agents and tools](docs/agents.md#tested-agents) before you run unattended sessions.
 
 Any other MCP client that uses an `mcpServers` configuration:
 
@@ -101,7 +101,7 @@ rulings instructions >> AGENTS.md
 
 Claude Code reads `CLAUDE.md`, so append the instructions there if you use it.
 
-The instructions tell the agent to search before it asks you to decide something, to ask anyway unless a ruling clearly answers the same question, to record your answer in your exact words, and to leave one-time approvals out. Run `rulings instructions` to read them first.
+Run `rulings instructions` to read them before you append them.
 
 ### 4. Try it
 
@@ -123,15 +123,21 @@ The agent records your answer. Now start a new session and ask a related questio
 Should we add Pinecone for retrieval?
 ```
 
-The agent finds your earlier answer, cites its id and plans around Postgres without asking you again.
+The agent should find your earlier answer, cite its id and plan around Postgres without asking you again. Pinecone never came up in the first conversation; the ruling applies because it would be a second datastore.
 
-Pinecone never came up in the first conversation. The decision still applies because adding it would introduce a second datastore.
+![A Claude Code session is asked whether to add Pinecone. It calls rulings, then answers no and cites a ruling: Postgres only, no second datastore until we outgrow it.](https://raw.githubusercontent.com/gbasin/rulings/main/demo/agent-session.gif)
+
+### What recording does
+
+Recording commits the ruling to Git, and pushes if the repository has an `origin` remote.
+
+If a supported provider key is set in the environment, recording also sends the question, your answer and the options to that provider to check for a one-time approval. Set `RULINGS_ONE_TIME_GATE=off` to turn that off.
 
 ## How this differs from agent memory
 
-Agent memory stores what an agent chose to remember, in the agent's words, and the agent can rewrite it. `rulings` stores what you decided, in your words, next to the question you answered, and a ruling cannot be rewritten.
+Agent memory stores what an agent chose to remember, in the agent's words, and the agent can rewrite it. It suits preferences and project context.
 
-Use both. Let memory carry context. Use `rulings` for decisions your agents must follow.
+A ruling keeps the answer you typed or picked, the question you answered and a pointer to the conversation. To change a decision you record a new ruling that supersedes the old one, and Git keeps both. Use both tools.
 
 ## What a ruling keeps
 
@@ -139,16 +145,16 @@ A ruling keeps the words you used, the question you answered, any options you we
 
 - **You change your mind.** Record a new ruling that supersedes the old one. Both stay on file.
 - **You haven't decided yet.** `rulings lean` saves a preference or open question. Agents can find it, but it never binds.
-- **An approval applies once.** "Yes, merge that PR" should not become a standing instruction. `rulings record` refuses common one-time approvals.
-- **Someone edits a ruling.** `rulings check` fails if a ruling's words, question, options or source pointers change after it was recorded. See [Teams and integrity](docs/teams.md).
+- **An approval applies once.** "Yes, merge this PR" should not become a standing instruction. `rulings record` refuses common one-time approvals; see [how the check works](docs/cli.md#when-an-approval-applies-only-once).
+- **Someone edits a ruling.** `rulings check` compares each ruling with the commit that added it, and fails if the words, question, options or source pointers changed. It needs the repository's Git history. See [Teams and integrity](docs/teams.md).
 
 ## Known limits
 
-- **Instructions are not a guarantee.** In testing, Claude Code sometimes answered a decision question without searching when the prompt asked for a short answer. If an agent answers a decision question without citing a ruling or asking you, tell it to check the ledger.
+- **Agents can skip the search.** In testing, Claude Code sometimes skipped the ledger when the prompt asked for a short answer. If an agent answers a decision question without citing a ruling or asking you, tell it to check the ledger.
 - **Team use has no access control yet.** Anyone who can push to the repository can record a ruling.
 - **Cursor and other MCP clients are untested.** Claude Code and Codex are tested with the quickstart.
 
-## More
+## Reference
 
 - [Agents and tools](docs/agents.md): tested agents, session ids, Codex approvals, the six MCP tools
 - [Search](docs/search.md): how search ranks, provider reranking with Jev, repository settings

@@ -8,7 +8,7 @@ If the repository has an `origin` remote, `rulings record` commits and pushes th
 
 With no `origin` remote, `rulings record` commits locally. Use `--no-push` to skip the push when a remote exists.
 
-Team use has no access control yet. The `decider` field is whatever the recording agent writes. Anyone who can push can record a ruling. When two rulings disagree, search results and `rulings audit` flag the conflict.
+Team use has no access control yet. The `decider` field is whatever the recording agent writes. Anyone who can push can record a ruling. Search and `rulings audit` show rulings that are already flagged as conflicting. They do not detect a new contradiction on their own.
 
 ## Check for rewritten decisions
 
