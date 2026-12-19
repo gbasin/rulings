@@ -99,6 +99,7 @@ if (argv[0] === 'init') {
     console.log([
       `Initialized rulings repository at ${target}${gitInited ? ' (git initialized)' : ''}.`,
       'Next:',
+      '  git add .gitignore && git commit -m "Initialize rulings"',
       '  rulings record - --no-push',
       '  rulings search "your question"',
       '  rulings check',
