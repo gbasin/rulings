@@ -38,7 +38,7 @@ test('rulings init scaffolds a new repo idempotently without clobbering existing
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   writeFileSync(join(dir, '.gitignore'), 'dist/\n');
 
-  const initRes = spawnSync(process.execPath, [BIN, 'init', dir], { encoding: 'utf8' });
+  const initRes = spawnSync(process.execPath, [BIN, 'init', dir, '--no-model'], { encoding: 'utf8' });
   assert.equal(initRes.status, 0, initRes.stderr);
   assert.match(initRes.stdout, /Initialized rulings repository/);
   assert.ok(existsSync(join(dir, 'rulings')));
@@ -49,7 +49,7 @@ test('rulings init scaffolds a new repo idempotently without clobbering existing
   assert.match(gi, /^\.cache\/$/m);
 
   // Re-running init preserves existing .gitignore without duplicating .cache/
-  const initAgain = spawnSync(process.execPath, [BIN, 'init', dir], { encoding: 'utf8' });
+  const initAgain = spawnSync(process.execPath, [BIN, 'init', dir, '--no-model'], { encoding: 'utf8' });
   assert.equal(initAgain.status, 0, initAgain.stderr);
   assert.equal(readFileSync(join(dir, '.gitignore'), 'utf8').match(/^\.cache\/$/gm)?.length, 1);
 
@@ -70,7 +70,7 @@ test('rulings init scaffolds a new repo idempotently without clobbering existing
 test('rulings-mcp bin responds to initialize via stdio', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'rulings-mcp-bin-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  spawnSync(process.execPath, [BIN, 'init', dir], { encoding: 'utf8' });
+  spawnSync(process.execPath, [BIN, 'init', dir, '--no-model'], { encoding: 'utf8' });
 
   const child = spawn(process.execPath, [MCP_BIN, '--repo', dir], {
     stdio: ['pipe', 'pipe', 'pipe'],
@@ -95,7 +95,7 @@ test('rulings init avoids nested .git in existing repos, --repo trailing slash w
   execFileSync('git', ['-C', parent, 'config', 'user.name', 'Test']);
 
   const sub = join(parent, 'decisions');
-  const subInit = spawnSync(process.execPath, [BIN, 'init', sub], { encoding: 'utf8' });
+  const subInit = spawnSync(process.execPath, [BIN, 'init', sub, '--no-model'], { encoding: 'utf8' });
   assert.equal(subInit.status, 0, subInit.stderr);
   assert.equal(existsSync(join(sub, '.git')), false, 'must not create nested .git inside parent repo');
 
@@ -115,4 +115,25 @@ test('rulings init avoids nested .git in existing repos, --repo trailing slash w
   });
   assert.equal(badRemote.status, 2);
   assert.match(badRemote.stderr, /requires a value/);
+});
+
+test('rulings instructions prints the agent block and init points to it', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'rulings-instr-'));
+  try {
+    const out = spawnSync(process.execPath, [BIN, 'instructions'], { cwd: dir, encoding: 'utf8' });
+    assert.equal(out.status, 0, out.stderr);
+    assert.match(out.stdout, /^## Decisions/);
+    assert.match(out.stdout, /rulings_search/);
+    assert.match(out.stdout, /rulings_record/);
+    assert.match(out.stdout, /One-time approvals/);
+
+    // RULINGS_EMBED_LOCAL_ONLY=1 skips the model download without --no-model.
+    const initRes = spawnSync(process.execPath, [BIN, 'init', dir], { encoding: 'utf8', env: { ...process.env, RULINGS_EMBED_LOCAL_ONLY: '1' } });
+    assert.equal(initRes.status, 0, initRes.stderr);
+    assert.match(initRes.stdout, /rulings instructions >> AGENTS\.md/);
+    assert.match(initRes.stdout, /claude mcp add rulings/);
+    assert.doesNotMatch(initRes.stdout + initRes.stderr, /Embedding model|Downloading/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

@@ -8,7 +8,7 @@ Say you told Claude Code to stick with Postgres until you outgrow it. A week lat
 
 You choose which decisions should carry over between sessions. Each one gets its own Markdown file in a Git repository you control. You can read the files yourself, share them with your team and check whether anyone has rewritten a decision.
 
-`rulings` includes a CLI and an MCP server. Search runs locally by default and needs no API key.
+`rulings` includes a CLI and an MCP server. Search runs locally by default and needs no API key. It works alongside agent memory; [see how they differ](#how-this-differs-from-agent-memory).
 
 ## Quickstart
 
@@ -16,22 +16,128 @@ You'll need Node 20 or later and Git configured to make commits.
 
 ### 1. Create a repository for your decisions
 
-These commands create a new repository for your decisions. To keep decisions inside an existing repository, run `rulings init` there.
-
 ```sh
 npm install -g rulings
 mkdir decisions && cd decisions
 rulings init
+git add .gitignore && git commit -m "Initialize rulings"
 ```
 
 `rulings init` sets up Git if needed and creates two folders. `rulings/` holds decisions. `proposals/` holds suggestions and open questions.
 
-### 2. Record a decision
+It also downloads the embedding model that search uses (about 550 MB) to `~/.cache/rulings/models`. This happens once per machine. Pass `--no-model` to skip the download.
 
-Your agent can do this for you [through MCP](#connect-your-agent). For now, paste this example into your terminal.
+To keep decisions inside an existing repository, run `rulings init` there.
+
+### 2. Connect your agent
+
+Replace `/path/to/decisions` with the absolute path to the folder you created.
+
+Claude Code:
 
 ```sh
-rulings record - --no-push <<'JSON'
+claude mcp add rulings -- rulings-mcp --repo /path/to/decisions
+```
+
+Codex:
+
+```sh
+codex mcp add rulings -- rulings-mcp --repo /path/to/decisions
+```
+
+Any other MCP client that uses an `mcpServers` configuration:
+
+```json
+{
+  "mcpServers": {
+    "rulings": {
+      "command": "rulings-mcp",
+      "args": ["--repo", "/path/to/decisions"]
+    }
+  }
+}
+```
+
+### 3. Tell your agent when to use it
+
+Run this in each project where your agents work.
+
+```sh
+rulings instructions >> AGENTS.md
+```
+
+Claude Code reads `CLAUDE.md`, so append the instructions there if you use it.
+
+The instructions tell the agent to search before it asks you to decide something, to record your answer in your exact words, and to leave one-time approvals out. Run `rulings instructions` to read them first.
+
+### 4. Try it
+
+Start a session in your project and ask for a decision.
+
+```text
+Before writing any code, settle which database we build on.
+```
+
+The agent searches the ledger, finds nothing and asks you. Answer it.
+
+```text
+Postgres only. No second datastore until we outgrow it.
+```
+
+The agent records your answer. Now start a new session and ask a related question in different words.
+
+```text
+Should we add Pinecone for retrieval?
+```
+
+The agent finds your earlier answer, cites its id and plans around Postgres without asking you again.
+
+Pinecone never came up in the first conversation. The decision still applies because adding it would introduce a second datastore.
+
+### Tested agents
+
+| Agent | Status | Session id for the `session` field |
+| --- | --- | --- |
+| Claude Code | Tested with this quickstart | `echo $CLAUDE_CODE_SESSION_ID` |
+| Codex | Tested with this quickstart | `echo $CODEX_THREAD_ID` |
+| Cursor and other MCP clients | Not tested yet | Use any stable id the client shows you |
+
+Every ruling needs a `session` and a `message` reference so you can trace it back to the conversation. The instructions tell the agent how to fill them in for Claude Code and Codex. When no message id is visible, the agent uses the time of your answer.
+
+Codex asks you to approve each `rulings` tool call. `codex exec` cannot ask, so it cancels the call. To use `rulings` in `codex exec`, set `approval_mode = "approve"` for each tool in `~/.codex/config.toml`:
+
+```toml
+[mcp_servers.rulings.tools.rulings_search]
+approval_mode = "approve"
+```
+
+## How this differs from agent memory
+
+Agent memory stores what an agent chose to remember, in the agent's words. The agent can rewrite it later. It suits context such as your preferences and the layout of your project.
+
+`rulings` stores what you decided, in your words, next to the question you answered. A ruling cannot be rewritten. To change it, you record a new ruling that supersedes the old one, and both stay on file.
+
+Use both. Let memory carry context. Use `rulings` for decisions your agents must follow.
+
+## Available tools
+
+| Tool | Purpose |
+| --- | --- |
+| `rulings_search` | Find standing rulings on a subject |
+| `rulings_show` | Read one ruling or proposal by ID |
+| `rulings_record` | Record a binding ruling |
+| `rulings_lean` | File a non-binding preference or open question under `proposals/` |
+| `rulings_status` | Change a ruling's status, for example `superseded by <id>` |
+| `rulings_audit` | Report supersession chains, holds, conflicts and likely one-time approvals |
+
+`rulings-mcp` communicates over stdio. It starts no background daemon and unloads the model after five idle minutes.
+
+## Record a decision by hand
+
+Agents normally record through MCP. You can also pass a JSON file to the CLI.
+
+```sh
+rulings record - <<'JSON'
 {
   "date": "2026-01-08",
   "decider": "Alice",
@@ -48,99 +154,23 @@ rulings record - --no-push <<'JSON'
 JSON
 ```
 
-This creates a Markdown file and commits it locally. `--no-push` skips the Git push.
+This creates `rulings/r-20260108-d28d23.md` and commits it.
 
-If you already have a supported provider key in your environment, recording can send the question, answer and options to that provider to check for one-time approvals. Set `RULINGS_ONE_TIME_GATE=off` to disable that provider check.
-
-### 3. Find the decision
-
-For a quick keyword search without a model download, run:
+Search by keyword with no model:
 
 ```sh
 rulings search "Postgres" --no-model
 ```
 
-Now try a question that uses different words.
+Search by meaning:
 
 ```sh
 rulings search "can I add Pinecone for retrieval?"
 ```
 
-The first search with the default settings downloads an embedding model (about 520 MB) to `~/.cache/rulings/models`. Later searches can run offline.
-
-Look for the original answer in the results.
-
-```
-- r-20260108-d28d23 | 2026-01-08 | status: in force
-  words: "Postgres only. No second datastore until we outgrow it"
-  question: Which database do we build on?
-```
-
-Pinecone never came up in the original conversation. The decision still matters because adding it would introduce a second datastore.
-
-## Connect your agent
-
-Point each agent at the same decisions repository. Replace `/path/to/decisions` with the absolute path to the folder you created.
-
-### Claude Code
-
-Run this command from your project.
-
-```sh
-claude mcp add rulings -- rulings-mcp --repo /path/to/decisions
-```
-
-### Other MCP clients
-
-If your client uses an `mcpServers` configuration, add this entry.
-
-```json
-{
-  "mcpServers": {
-    "rulings": {
-      "command": "rulings-mcp",
-      "args": ["--repo", "/path/to/decisions"]
-    }
-  }
-}
-```
-
-### Tell your agent when to use it
-
-Add these instructions to your project's `AGENTS.md` or `CLAUDE.md`.
-
-```markdown
-Before you ask me to decide something, call `rulings_search`. If a ruling in force
-answers the question, follow it and cite its id. When I decide something that should
-hold in future sessions, call `rulings_record` with my exact words and the exact
-question I answered.
-```
-
-If you're keeping the repository local, add this instruction too.
-
-```markdown
-Set `no_push` to `true` when you call `rulings_record`, `rulings_lean`
-or `rulings_status`.
-```
-
-Start a new session. Ask your agent whether it can add Pinecone for retrieval. Check that it finds and cites the Postgres decision.
-
-### Available tools
-
-| Tool | Purpose |
-| --- | --- |
-| `rulings_search` | Find standing rulings on a subject |
-| `rulings_show` | Read one ruling or proposal by ID |
-| `rulings_record` | Record a binding ruling |
-| `rulings_lean` | File a non-binding preference or open question under `proposals/` |
-| `rulings_status` | Change a ruling's status, for example `superseded by <id>` |
-| `rulings_audit` | Report supersession chains, holds, conflicts and likely one-time approvals |
-
-`rulings-mcp` communicates over stdio. It starts no background daemon and unloads the model after five idle minutes.
-
 ## What gets saved
 
-A ruling keeps the words you used, the question you answered and any options you were shown. Here's an excerpt from the file the quickstart creates.
+A ruling keeps the words you used, the question you answered and any options you were shown. Here's an excerpt from a ruling file.
 
 ```markdown
 ---
@@ -188,9 +218,11 @@ Use `--allow-one-time` to override both checks when the answer really is a stand
 
 Give your agents access to the same Git repository.
 
-By default, `rulings record` commits locally and tries to push the current branch to `origin`. If another writer has pushed first, it fetches their changes, rebases and retries.
+If the repository has an `origin` remote, `rulings record` commits and pushes the current branch. If another writer has pushed first, it fetches their changes, rebases and retries. If the push fails, the local commit remains.
 
-If the push fails, the local commit remains. Use `--no-push` when you want to commit locally without attempting a push.
+With no `origin` remote, `rulings record` commits locally. Use `--no-push` to skip the push when a remote exists.
+
+Team use has no access control yet. The `decider` field is whatever the recording agent writes. Anyone who can push can record a ruling. When two rulings disagree, search results and `rulings audit` flag the conflict.
 
 ## Check for rewritten decisions
 
@@ -220,12 +252,14 @@ You can also send search candidates to a provider for a second ranking pass. Set
 | Approach | Ranking | Key |
 | --- | --- | --- |
 | `jev-hybrid` | [Jev](https://typesafe.ai) scores how relevant each ruling on the local shortlist is to your question | `TYPESAFE_API_KEY` |
-| `anthropic-hybrid` | A Claude model reranks the local shortlist | `ANTHROPIC_API_KEY` |
-| `openai-hybrid` | An OpenAI-compatible model reranks the local shortlist | `OPENAI_API_KEY` |
+| `anthropic-hybrid` (experimental) | A Claude model reranks the local shortlist | `ANTHROPIC_API_KEY` |
+| `openai-hybrid` (experimental) | An OpenAI-compatible model reranks the local shortlist | `OPENAI_API_KEY` |
 | `local-hybrid` (default) | Local embeddings and BM25 only | none |
 | `jev-triple` | Jev starts with the full set of binding rulings and narrows the results over three passes, without local embeddings | `TYPESAFE_API_KEY` |
 
-Jev is the provider this project is tuned and tested against. It returns a probability for each ruling it scores.
+Jev is the provider this project is tuned and tested against. It returns a probability for each ruling it scores, and ranking improves with it. Get a key from [TypeSafe AI](https://typesafe.ai).
+
+The two experimental approaches work but have not been measured against the project's search evaluation yet.
 
 To use another OpenAI-compatible provider, set `RULINGS_OPENAI_BASE_URL` and select `openai-hybrid`.
 
@@ -248,7 +282,8 @@ The `oneTimeGate` setting controls the provider check when you record a decision
 ## CLI reference
 
 ```
-rulings init [dir]                 create rulings/ and proposals/
+rulings init [dir]                 create rulings/ and proposals/, download the model
+rulings instructions               print the instructions block for AGENTS.md
 rulings record <file|->            record a ruling
 rulings lean <file|->              file a lean or question (never binds)
 rulings search "<subject>"         search standing rulings

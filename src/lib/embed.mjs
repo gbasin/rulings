@@ -198,7 +198,7 @@ const notedDownloads = new Set();
 function noteFirstDownload(model, dtype, cacheDir) {
   if (notedDownloads.has(model) || existsSync(join(cacheDir, model))) return;
   notedDownloads.add(model);
-  const size = model === DEFAULT_EMBED_MODEL && (!dtype || dtype === 'fp32') ? ' (about 520 MB)' : '';
+  const size = model === DEFAULT_EMBED_MODEL && (!dtype || dtype === 'fp32') ? ' (about 550 MB)' : '';
   process.stderr.write(`rulings: downloading embedding model ${model}${size} to ${cacheDir}. This happens once.\n`);
 }
 
@@ -240,6 +240,24 @@ async function getExtractor(model, dtype) {
   entry.promise = load;
   pipelineCache.set(key, entry);
   return load;
+}
+
+/**
+ * Download the embedding model into the model cache (no-op when it is already there).
+ * `onProgress` receives transformers.js progress events ({ status, file, loaded, total }).
+ */
+export async function prefetchModel({ model = resolveEmbedModel(), dtype = null, onProgress = null } = {}) {
+  const spec = modelSpec(model, { dtype });
+  const { pipeline, env } = await loadTransformers();
+  env.cacheDir = defaultModelCacheDir();
+  const alreadyCached = existsSync(join(env.cacheDir, model));
+  notedDownloads.add(model);
+  const ext = await pipeline('feature-extraction', model, {
+    ...(spec.dtype && spec.dtype !== 'fp32' ? { dtype: spec.dtype } : {}),
+    ...(onProgress && !alreadyCached ? { progress_callback: onProgress } : {}),
+  });
+  try { await ext?.dispose?.(); } catch {}
+  return { model, cacheDir: env.cacheDir, alreadyCached };
 }
 
 export function clearPipelineCache() {

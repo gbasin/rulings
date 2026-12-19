@@ -5,7 +5,7 @@ dir="$1"
 rm -rf "$dir" && mkdir -p "$dir" && cd "$dir"
 git init -q -b main
 git config user.name "Demo" && git config user.email "demo@example.com"
-rulings init . >/dev/null
+rulings init . --no-model >/dev/null
 git add .gitignore && git commit -qm "Initialize rulings"
 
 rec() { # date, words, question, rejected option

@@ -1,6 +1,6 @@
 {
   "name": "rulings",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Git-backed immutable decision ledger with local hybrid search and MCP server for AI coding agents",
   "license": "MIT",
   "author": "Gary Basin",
@@ -25,7 +25,7 @@
     "README.md"
   ],
   "scripts": {
-    "test": "node --test test/*.test.mjs"
+    "test": "RULINGS_EMBED_LOCAL_ONLY=1 node --test test/*.test.mjs"
   },
   "keywords": [
     "ai-agents",

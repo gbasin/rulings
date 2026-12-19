@@ -250,6 +250,14 @@ export function pushWithRetry(r, { remote = 'origin', branch, tries = 10, verify
   if (!cleanRemote || cleanRemote.startsWith('-') || !SAFE_REMOTE_RE.test(cleanRemote)) {
     throw new Error(`invalid git remote: ${remote}`);
   }
+  // A ledger with no "origin" remote is local-only: commit, skip the push, and say so.
+  if (cleanRemote === 'origin') {
+    let remotes = null;
+    try { remotes = run(['remote']); } catch {}
+    if (typeof remotes === 'string' && !remotes.split('\n').map((l) => l.trim()).includes('origin')) {
+      return { pushed: false, attempts: 0, noRemote: true };
+    }
+  }
   const br = branch || run(['rev-parse', '--abbrev-ref', 'HEAD']).trim();
   let last;
   for (let i = 0; i < tries; i++) {
