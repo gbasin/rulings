@@ -1,0 +1,68 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1060 500" width="1060" height="500" role="img" aria-labelledby="t d" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
+  <title id="t">How rulings works</title>
+  <desc id="d">The agent searches a Git ledger using keywords and local embeddings. An optional provider reranks the matches. The agent reads likely rulings, follows and cites one that clearly applies, or asks you and records a lasting answer.</desc>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" fill="#8c959f"/></marker>
+    <marker id="b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" fill="#0969da"/></marker>
+  </defs>
+  <rect width="1060" height="500" rx="12" fill="#ffffff"/>
+  <rect x="30" y="184" width="970" height="170" rx="10" fill="#f6f8fa" stroke="#8c959f" stroke-width="1.5"/>
+  <g fill="none" stroke="#8c959f" stroke-width="1.5">
+    <path d="M240 68H298" marker-end="url(#a)"/>
+    <path d="M500 56H558" marker-end="url(#a)"/>
+    <path d="M500 84H528V119H558" marker-end="url(#a)"/>
+    <path d="M165 392V356" marker-end="url(#a)"/>
+    <path d="M270 240H298V264H326" marker-end="url(#a)"/>
+    <path d="M270 310H298V284H326" marker-end="url(#a)"/>
+    <path d="M490 274H531" marker-end="url(#a)"/>
+    <path d="M785 274H821" marker-end="url(#a)"/>
+  </g>
+  <g fill="none" stroke="#0969da" stroke-width="1.75">
+    <path d="M350 100V156H165V182" marker-end="url(#b)"/>
+    <path d="M905 242V168H450V102" marker-end="url(#b)"/>
+    <path d="M1000 119H1020V428H1002" marker-end="url(#b)"/>
+  </g>
+  <g fill="#ffffff" stroke="#8c959f" stroke-width="1.5">
+    <rect x="30" y="36" width="210" height="64" rx="8"/>
+    <rect x="300" y="36" width="200" height="64" rx="8" stroke="#0969da" stroke-width="2"/>
+    <rect x="560" y="32" width="440" height="48" rx="8"/>
+    <rect x="560" y="95" width="440" height="48" rx="8"/>
+    <rect x="60" y="212" width="210" height="56" rx="8"/>
+    <rect x="60" y="282" width="210" height="56" rx="8"/>
+    <rect x="328" y="242" width="162" height="64" rx="8"/>
+    <rect x="533" y="242" width="252" height="64" rx="8" stroke-dasharray="6 4"/>
+    <rect x="823" y="242" width="164" height="64" rx="8"/>
+    <rect x="30" y="394" width="970" height="70" rx="10"/>
+  </g>
+  <g fill="#1f2328" font-size="18" font-weight="600" text-anchor="middle">
+    <text x="135" y="63">Your message</text>
+    <text x="400" y="63">Agent</text>
+    <text x="165" y="237">Keyword match</text>
+    <text x="165" y="307">Meaning match</text>
+    <text x="409" y="270">Shortlist</text>
+    <text x="659" y="270">Rerank (optional)</text>
+    <text x="905" y="270">Ranked rulings</text>
+    <text x="515" y="424">Ledger</text>
+  </g>
+  <g fill="#59636e" font-size="15" text-anchor="middle">
+    <text x="135" y="85">“Should we add Pinecone?”</text>
+    <text x="400" y="85">Claude Code or Codex</text>
+    <text x="165" y="257">BM25</text>
+    <text x="165" y="327">local embeddings</text>
+    <text x="409" y="291">combined rankings</text>
+    <text x="659" y="291">Jev, Claude, OpenAI-compatible</text>
+    <text x="905" y="291">id, status, excerpt</text>
+    <text x="515" y="447">One Markdown file per ruling, in Git. New decisions supersede earlier ones.</text>
+  </g>
+  <g fill="#1f2328" font-size="16">
+    <text x="578" y="62"><tspan font-weight="600">Clear match:</tspan> follow it and cite its id</text>
+    <text x="578" y="125"><tspan font-weight="600">Otherwise:</tspan> ask you, record lasting answers</text>
+  </g>
+  <text x="46" y="205" fill="#59636e" font-size="14" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">rulings_search</text>
+  <g fill="#0969da" font-size="15" font-weight="600">
+    <text x="176" y="149">1 Search</text>
+    <text x="462" y="161">2 Read matches with rulings_show</text>
+    <text transform="translate(1034 274) rotate(90)" text-anchor="middle">3 Record</text>
+  </g>
+  <text x="176" y="380" fill="#59636e" font-size="15">reads</text>
+</svg>
