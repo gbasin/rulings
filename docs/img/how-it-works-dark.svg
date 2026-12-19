@@ -1,0 +1,68 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 500" width="1040" height="500" role="img" aria-labelledby="t d" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
+  <title id="t">How rulings works</title>
+  <desc id="d">Your message goes to the agent. The agent calls rulings_search. Search runs a keyword match and a meaning match over the ledger, fuses them into a shortlist, optionally reranks the shortlist with a provider, and returns ranked rulings to the agent. If a ruling clearly answers the question, the agent follows it and cites its id. Otherwise it asks you and records your answer in the ledger.</desc>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" fill="#6e7681"/></marker>
+    <marker id="b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" fill="#4493f8"/></marker>
+  </defs>
+  <rect width="1040" height="500" rx="12" fill="#0d1117"/>
+  <rect x="40" y="180" width="960" height="170" rx="10" fill="#151b23" stroke="#6e7681" stroke-width="1.5"/>
+  <g fill="none" stroke="#6e7681" stroke-width="1.5">
+    <path d="M220 68H288" marker-end="url(#a)"/>
+    <path d="M490 56H598" marker-end="url(#a)"/>
+    <path d="M490 84H540V119H598" marker-end="url(#a)"/>
+    <path d="M175 388V352" marker-end="url(#a)"/>
+    <path d="M280 236H310V262H338" marker-end="url(#a)"/>
+    <path d="M280 304H310V278H338" marker-end="url(#a)"/>
+    <path d="M510 270H553" marker-end="url(#a)"/>
+    <path d="M785 270H818" marker-end="url(#a)"/>
+  </g>
+  <g fill="none" stroke="#4493f8" stroke-width="1.75">
+    <path d="M340 100V152H175V178" marker-end="url(#b)"/>
+    <path d="M900 238V164H440V102" marker-end="url(#b)"/>
+    <path d="M1000 119H1020V424H1002" marker-end="url(#b)"/>
+  </g>
+  <g fill="#0d1117" stroke="#6e7681" stroke-width="1.5">
+    <rect x="40" y="36" width="180" height="64" rx="8"/>
+    <rect x="290" y="36" width="200" height="64" rx="8" stroke="#4493f8" stroke-width="2"/>
+    <rect x="600" y="32" width="400" height="48" rx="8"/>
+    <rect x="600" y="95" width="400" height="48" rx="8"/>
+    <rect x="70" y="210" width="210" height="52" rx="8"/>
+    <rect x="70" y="278" width="210" height="52" rx="8"/>
+    <rect x="340" y="238" width="170" height="64" rx="8"/>
+    <rect x="555" y="238" width="230" height="64" rx="8" stroke-dasharray="6 4"/>
+    <rect x="820" y="238" width="160" height="64" rx="8"/>
+    <rect x="40" y="390" width="960" height="70" rx="10"/>
+  </g>
+  <g fill="#f0f6fc" font-size="15" font-weight="600" text-anchor="middle">
+    <text x="130" y="63">Your message</text>
+    <text x="390" y="63">Agent</text>
+    <text x="175" y="233">Keyword match</text>
+    <text x="175" y="301">Meaning match</text>
+    <text x="425" y="265">Shortlist</text>
+    <text x="670" y="265">Rerank (optional)</text>
+    <text x="900" y="265">Ranked rulings</text>
+    <text x="520" y="420">Ledger</text>
+  </g>
+  <g fill="#9198a1" font-size="12.5" text-anchor="middle">
+    <text x="130" y="83">“Should we add Pinecone?”</text>
+    <text x="390" y="83">Claude Code, Codex, others</text>
+    <text x="175" y="251">BM25 over every ruling</text>
+    <text x="175" y="319">local embedding model</text>
+    <text x="425" y="285">both lists fused</text>
+    <text x="670" y="285">Jev, Claude or OpenAI-compatible</text>
+    <text x="900" y="285">ids, status, your words</text>
+    <text x="520" y="441">One Markdown file per ruling, in a Git repository you control. Rulings are never rewritten.</text>
+  </g>
+  <g fill="#f0f6fc" font-size="13.5">
+    <text x="616" y="61"><tspan font-weight="600">A ruling clearly answers it:</tspan> follow it, cite its id</text>
+    <text x="616" y="124"><tspan font-weight="600">Otherwise:</tspan> ask you, then record your answer</text>
+  </g>
+  <text x="56" y="201" fill="#9198a1" font-size="12.5" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">rulings_search</text>
+  <g fill="#4493f8" font-size="12.5" font-weight="600">
+    <text x="186" y="146">1 search before asking</text>
+    <text x="452" y="158">2 rulings come back</text>
+    <text x="1014" y="280" transform="rotate(90 1014 280)" text-anchor="middle" dy="-10">3 record</text>
+  </g>
+  <text x="186" y="375" fill="#9198a1" font-size="12.5">reads</text>
+</svg>
