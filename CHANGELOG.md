@@ -1,10 +1,13 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 - 2026-12-19
 
-- Print a one-time notice on stderr when the first semantic search downloads the embedding model.
-- `rulings init` now suggests committing the `.gitignore` it writes.
-- Rewrite the README and add a scripted terminal demo (`demo/demo.tape`).
+- `rulings init` downloads the embedding model with visible progress. Pass `--no-model` to skip it.
+- New `rulings instructions` command prints the block that tells an agent when to search and record.
+- `rulings record`, `lean` and `status` commit locally without an error when the repository has no `origin` remote.
+- The first semantic search prints a one-time notice on stderr if it has to download the model.
+- README rewritten around an agent-first quickstart, tested in Claude Code and Codex.
+- Added a scripted terminal demo (`demo/demo.tape`), `CONTRIBUTING.md` and this changelog.
 
 ## 0.1.0 - 2026-12-18
 

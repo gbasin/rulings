@@ -496,7 +496,7 @@ export function createMcpServer({
       if (!noPush) {
         try {
           const p = Rec.pushWithRetry(r, { remote, verify: () => targetIds.forEach((tid) => L.assertSupersession(r, tid)) });
-          pushed = `pushed to ${remote} (${p.attempts} attempt${p.attempts > 1 ? 's' : ''})`;
+          pushed = p.noRemote ? `not pushed (no "${remote}" remote; local only)` : `pushed to ${remote} (${p.attempts} attempt${p.attempts > 1 ? 's' : ''})`;
         } catch (err) {
           throw new Error(`ruling ${w.id} committed locally, push failed: ${err.message}`);
         }
@@ -568,7 +568,7 @@ export function createMcpServer({
       if (!noPush) {
         try {
           const p = Rec.pushWithRetry(r, { remote });
-          pushed = `pushed to ${remote} (${p.attempts} attempt${p.attempts > 1 ? 's' : ''})`;
+          pushed = p.noRemote ? `not pushed (no "${remote}" remote; local only)` : `pushed to ${remote} (${p.attempts} attempt${p.attempts > 1 ? 's' : ''})`;
         } catch (err) {
           throw new Error(`lean ${w.id} committed locally, push failed: ${err.message}`);
         }
@@ -607,7 +607,7 @@ export function createMcpServer({
         else {
           try {
             const push = Rec.pushWithRetry(r, { remote, verify: () => L.assertSupersession(r, id) });
-            outcome = `committed, pushed to ${remote} (${push.attempts} attempt${push.attempts > 1 ? 's' : ''})`;
+            outcome = push.noRemote ? `committed, not pushed (no "${remote}" remote; local only)` : `committed, pushed to ${remote} (${push.attempts} attempt${push.attempts > 1 ? 's' : ''})`;
           } catch (err) {
             throw new Error(`ruling ${id} status committed locally, push failed: ${err.message}`);
           }

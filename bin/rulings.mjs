@@ -2,6 +2,7 @@
 // rulings — git-backed immutable decision ledger & hybrid search CLI.
 // Global: [--repo PATH] (or set RULINGS_REPO / DECISIONS_REPO)
 //   init [dir]                     initialize a new rulings repository (rulings/, proposals/, .gitignore)
+//   instructions                   print the agent instructions block for AGENTS.md / CLAUDE.md
 //   search "<subject>" [--no-model] [--json] [--limit N] [--approach NAME]   search standing rulings (default local-hybrid or rulings.config.json)
 //   search-batch <queries.jsonl> --out-index F [--out-model F]   {"id","query"} lines -> {"id","hits":[ids]}
 //   record <json-file|-> [--supersedes <id>] [--consulted <id>] [--force] [--allow-one-time] [--json] [--no-push] [--remote R]   record a ruling (words + the question)
@@ -63,9 +64,14 @@ if (argv[0] === 'search' && (argv.includes('--help') || argv.includes('-h'))) {
   console.log('Usage: rulings search "<subject>" [--no-model] [--json] [--limit N] [--approach NAME] (default local-hybrid, or configured via rulings.config.json; approaches: local-hybrid, anthropic-hybrid, openai-hybrid, jev-hybrid, jev-triple)');
   process.exit(0);
 }
+if (argv[0] === 'instructions') {
+  // Print the block that tells an agent when to search and record (append it to AGENTS.md or CLAUDE.md).
+  process.stdout.write(readFileSync(new URL('../src/agent-instructions.md', import.meta.url), 'utf8'));
+  process.exit(0);
+}
 if (argv[0] === 'init') {
   if (argv.includes('--help') || argv.includes('-h')) {
-    console.log('Usage: rulings init [dir] [--repo dir]');
+    console.log('Usage: rulings init [dir] [--repo dir] [--no-model]   (--no-model skips the embedding model download)');
     process.exit(0);
   }
   try {
@@ -96,14 +102,39 @@ if (argv[0] === 'init') {
       gitInited = true;
     }
     const quotedTarget = /\s/.test(target) ? JSON.stringify(target) : target;
+    console.log(`Initialized rulings repository at ${target}${gitInited ? ' (git initialized)' : ''}.`);
+    // Fetch the embedding model now, while someone is watching, so the first agent search is fast.
+    const skipModel = argv.includes('--no-model') || process.env.RULINGS_EMBED_LOCAL_ONLY === '1' || Boolean(process.env.RULINGS_EMBED_CALL);
+    if (!skipModel) {
+      try {
+        const { prefetchModel, resolveEmbedModel } = await import('../src/lib/embed.mjs');
+        const tty = process.stderr.isTTY;
+        let last = -1;
+        let shown = false;
+        const res = await prefetchModel({
+          onProgress: (e) => {
+            if (e?.status !== 'progress' || !/\.onnx$/.test(String(e.file || '')) || !e.total) return;
+            const pct = Math.floor((e.loaded / e.total) * 100);
+            const step = tty ? pct : Math.floor(pct / 25) * 25;
+            if (step === last) return;
+            last = step;
+            shown = true;
+            const line = `Downloading embedding model ${resolveEmbedModel()}: ${step}% of ${Math.round(e.total / 1e6)} MB`;
+            process.stderr.write(tty ? `\r${line}` : `${line}\n`);
+          },
+        });
+        if (shown && tty) process.stderr.write('\n');
+        console.log(res.alreadyCached && !shown ? `Embedding model already in ${res.cacheDir}.` : `Embedding model saved to ${res.cacheDir}.`);
+      } catch (err) {
+        console.error(`Could not download the embedding model (${String(err?.message || err).split('\n')[0]}). Keyword search still works; the model downloads on the first full search.`);
+      }
+    }
     console.log([
-      `Initialized rulings repository at ${target}${gitInited ? ' (git initialized)' : ''}.`,
       'Next:',
       '  git add .gitignore && git commit -m "Initialize rulings"',
-      '  rulings record - --no-push',
-      '  rulings search "your question"',
-      '  rulings check',
-      `  rulings-mcp --repo ${quotedTarget}`,
+      `  claude mcp add rulings -- rulings-mcp --repo ${quotedTarget}    # Claude Code`,
+      `  codex mcp add rulings -- rulings-mcp --repo ${quotedTarget}     # Codex`,
+      '  rulings instructions >> AGENTS.md                               # in each project: tell agents when to search and record',
     ].join('\n'));
     process.exit(0);
   } catch (err) {
@@ -210,7 +241,7 @@ try {
         if (!noPush) {
           try {
             const p = Rec.pushWithRetry(r, { remote, verify: () => targetIds.forEach((id) => L.assertSupersession(r, id)) });
-            pushed = `pushed to ${remote} (${p.attempts} attempt${p.attempts > 1 ? 's' : ''})`;
+            pushed = p.noRemote ? `not pushed (no "${remote}" remote; local only)` : `pushed to ${remote} (${p.attempts} attempt${p.attempts > 1 ? 's' : ''})`;
           } catch (err) {
             throw new Error(`${cmd === 'lean' ? 'lean' : 'ruling'} ${w.id} committed locally, push failed: ${err.message}`);
           }
@@ -315,7 +346,7 @@ try {
           else {
             try {
               const push = Rec.pushWithRetry(r, { remote, verify: () => L.assertSupersession(r, id) });
-              outcome = `committed, pushed to ${remote} (${push.attempts} attempt${push.attempts > 1 ? 's' : ''})`;
+              outcome = push.noRemote ? `committed, not pushed (no "${remote}" remote; local only)` : `committed, pushed to ${remote} (${push.attempts} attempt${push.attempts > 1 ? 's' : ''})`;
             } catch (err) {
               throw new Error(`ruling ${id} status committed locally, push failed: ${err.message}`);
             }
