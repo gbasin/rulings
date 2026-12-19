@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.2](https://github.com/gbasin/rulings/compare/v0.2.1...v0.2.2) (2026-12-19)
+
+
+### Bug Fixes
+
+* read a ruling before relying on it; record after the checks ([#6](https://github.com/gbasin/rulings/issues/6)) ([fb4cae0](https://github.com/gbasin/rulings/commit/fb4cae00517008850cd9235ef66cecb2581556b6))
+
 ## [0.2.1](https://github.com/gbasin/rulings/compare/v0.2.0...v0.2.1) (2026-12-19)
 
 
