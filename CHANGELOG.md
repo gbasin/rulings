@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.1](https://github.com/gbasin/rulings/compare/v0.2.0...v0.2.1) (2026-12-19)
+
+
+### Bug Fixes
+
+* ask unless a ruling clearly answers the same question ([#3](https://github.com/gbasin/rulings/issues/3)) ([069f2e7](https://github.com/gbasin/rulings/commit/069f2e7ad333886f9c9af32da5d62b5ef73dcf03))
+
 ## 0.2.0 - 2026-12-19
 
 - `rulings init` downloads the embedding model with visible progress. Pass `--no-model` to skip it.
