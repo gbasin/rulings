@@ -68,7 +68,7 @@ rulings instructions >> AGENTS.md
 
 Claude Code reads `CLAUDE.md`, so append the instructions there if you use it.
 
-The instructions tell the agent to search before it asks you to decide something, to record your answer in your exact words, and to leave one-time approvals out. Run `rulings instructions` to read them first.
+The instructions tell the agent to search before it asks you to decide something, to ask anyway unless a ruling clearly answers the same question, to record your answer in your exact words, and to leave one-time approvals out. Run `rulings instructions` to read them first.
 
 ### 4. Try it
 

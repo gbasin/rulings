@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Agent instructions: skip a question only when a ruling clearly answers the same question and nothing conflicts with it. Ask in every other case.
+
 ## 0.2.0 - 2026-12-19
 
 - `rulings init` downloads the embedding model with visible progress. Pass `--no-model` to skip it.

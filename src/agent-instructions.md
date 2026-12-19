@@ -5,8 +5,8 @@ Standing decisions live in the rulings ledger. Use the `rulings_*` tools.
 Before you ask me to decide something:
 
 1. Call `rulings_search` with the subject of the question.
-2. If a ruling in force answers it, follow it and tell me which ruling id you used. Do not ask again.
-3. If rulings conflict, or the closest one only partly applies, show me the ids and ask.
+2. Do not ask again only when a ruling in force clearly answers the same question in the same circumstances and no other ruling conflicts with it. Follow it and tell me which ruling id you used, so I can overrule it.
+3. In every other case, ask. This includes doubt about whether a ruling applies, a ruling that only partly applies, and rulings that conflict. Show me the ids in your question.
 4. If the search reports a failure, say so. A failed search does not mean nothing was found.
 
 After I answer:
