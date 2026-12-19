@@ -68,7 +68,7 @@ rulings instructions >> AGENTS.md
 
 Claude Code reads `CLAUDE.md`, so append the instructions there if you use it.
 
-The instructions tell the agent to search before it asks you to decide something, to record your answer in your exact words, and to leave one-time approvals out. Run `rulings instructions` to read them first.
+The instructions tell the agent to search before it asks you to decide something, to ask anyway unless a ruling clearly answers the same question, to record your answer in your exact words, and to leave one-time approvals out. Run `rulings instructions` to read them first.
 
 ### 4. Try it
 
@@ -103,6 +103,8 @@ Pinecone never came up in the first conversation. The decision still applies bec
 | Cursor and other MCP clients | Not tested yet | Use any stable id the client shows you |
 
 Every ruling needs a `session` and a `message` reference so you can trace it back to the conversation. The instructions tell the agent how to fill them in for Claude Code and Codex. When no message id is visible, the agent uses the time of your answer.
+
+Instructions are not a guarantee. In testing, Claude Code answered one decision question without searching the ledger when the prompt asked for a short answer. It searched when the same question was asked without that request, and Codex searched every time. If an agent answers a decision question without citing a ruling or asking you, tell it to check the ledger.
 
 Codex asks you to approve each `rulings` tool call. `codex exec` cannot ask, so it cancels the call. To use `rulings` in `codex exec`, set `approval_mode = "approve"` for each tool in `~/.codex/config.toml`:
 
