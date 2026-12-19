@@ -12,8 +12,12 @@ The tests do not download a model or call a provider. They inject stand-ins thro
 
 1. Open an issue first for a change in behavior or a new provider.
 2. Add a test in `test/` for each behavior you change.
-3. Add a line under `Unreleased` in `CHANGELOG.md`.
-4. Open a pull request against `main`. CI runs the tests on Node 20 and 22.
+3. Open a pull request against `main`. CI runs the tests on Node 20 and 22.
+4. Give the pull request a [Conventional Commits](https://www.conventionalcommits.org) title, for example `fix: handle an empty ledger` or `feat: add a provider`. Pull requests are squash-merged, so the title becomes the commit message.
+
+## Release
+
+Do not edit the version or `CHANGELOG.md` by hand. release-please keeps a release pull request open with the next version and the changelog. Merge that pull request to tag the release and publish it to npm.
 
 ## Regenerate the demo
 
