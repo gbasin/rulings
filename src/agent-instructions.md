@@ -2,9 +2,11 @@
 
 Standing decisions live in the rulings ledger. Use the `rulings_*` tools.
 
-Before you ask me to decide something:
+Search the ledger whenever a message is about adopting, adding, replacing or changing a technology, a design or a policy. Do this even when I ask for your opinion and even when you think you know the answer.
 
-1. Call `rulings_search` with the subject of the question.
+Before you ask me to decide something, and before you recommend or make a choice about product behavior, design, architecture, naming or workflow policy yourself:
+
+1. Call `rulings_search` with the subject of the question or choice.
 2. Do not ask again only when a ruling in force clearly answers the same question in the same circumstances and no other ruling conflicts with it. Follow it and tell me which ruling id you used, so I can overrule it.
 3. In every other case, ask. This includes doubt about whether a ruling applies, a ruling that only partly applies, and rulings that conflict. Show me the ids in your question.
 4. If the search reports a failure, say so. A failed search does not mean nothing was found.
