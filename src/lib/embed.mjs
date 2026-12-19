@@ -193,6 +193,15 @@ async function loadTransformers() {
   return import('@huggingface/transformers');
 }
 
+const notedDownloads = new Set();
+// The first semantic search downloads the model. Say so on stderr (stdout stays clean for --json and MCP stdio).
+function noteFirstDownload(model, dtype, cacheDir) {
+  if (notedDownloads.has(model) || existsSync(join(cacheDir, model))) return;
+  notedDownloads.add(model);
+  const size = model === DEFAULT_EMBED_MODEL && (!dtype || dtype === 'fp32') ? ' (about 520 MB)' : '';
+  process.stderr.write(`rulings: downloading embedding model ${model}${size} to ${cacheDir}. This happens once.\n`);
+}
+
 async function getExtractor(model, dtype) {
   const rawThreads = Number(process.env.RULINGS_EMBED_THREADS ?? 2);
   const threads = Number.isFinite(rawThreads) && rawThreads >= 1 ? Math.floor(rawThreads) : 2;
@@ -207,6 +216,7 @@ async function getExtractor(model, dtype) {
       const { pipeline, env } = await loadTransformers();
       env.cacheDir = defaultModelCacheDir();
       if (process.env.RULINGS_EMBED_LOCAL_ONLY === '1') env.allowRemoteModels = false;
+      else noteFirstDownload(model, dtype, env.cacheDir);
       const opts = {
         ...(dtype && dtype !== 'fp32' ? { dtype } : {}),
         session_options: {
