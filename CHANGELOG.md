@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.4](https://github.com/gbasin/rulings/compare/v0.2.3...v0.2.4) (2026-12-21)
+
+
+### Bug Fixes
+
+* rebuild a half-written search index instead of crashing ([#10](https://github.com/gbasin/rulings/issues/10)) ([41ae0a0](https://github.com/gbasin/rulings/commit/41ae0a0050dccd5f4216e116ebbddc4008cae56f))
+
 ## [0.2.3](https://github.com/gbasin/rulings/compare/v0.2.2...v0.2.3) (2026-12-19)
 
 
