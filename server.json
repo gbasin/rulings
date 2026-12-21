@@ -1,0 +1,33 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.gbasin/rulings",
+  "description": "Search and record your decisions in a Git ledger, so coding agents stop asking twice.",
+  "repository": {
+    "url": "https://github.com/gbasin/rulings",
+    "source": "github"
+  },
+  "version": "0.2.4",
+  "packages": [
+    {
+      "registryType": "npm",
+      "identifier": "rulings",
+      "version": "0.2.4",
+      "transport": {
+        "type": "stdio"
+      },
+      "packageArguments": [
+        {
+          "type": "positional",
+          "value": "mcp"
+        },
+        {
+          "type": "named",
+          "name": "--repo",
+          "description": "Absolute path to the Git repository that holds your rulings. Create it with `rulings init`.",
+          "isRequired": true,
+          "format": "filepath"
+        }
+      ]
+    }
+  ]
+}
