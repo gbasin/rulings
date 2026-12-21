@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.5](https://github.com/gbasin/rulings/compare/v0.2.4...v0.2.5) (2026-12-21)
+
+
+### Bug Fixes
+
+* add `rulings mcp` and MCP Registry metadata ([#13](https://github.com/gbasin/rulings/issues/13)) ([7cb2890](https://github.com/gbasin/rulings/commit/7cb28908a8027d302dd980bc0c53c2fe77118df1))
+
 ## [0.2.4](https://github.com/gbasin/rulings/compare/v0.2.3...v0.2.4) (2026-12-21)
 
 
