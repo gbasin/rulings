@@ -266,6 +266,20 @@ test('low-confidence clean runs exit 0 with LOW CONFIDENCE banner, top 5 leads, 
   }
 });
 
+test('a half-written search index is rebuilt instead of crashing the search', (t) => {
+  // Another process can be part-way through writing the index when this one reads it.
+  const { root, run } = makeFixture(t, { count: 12 });
+  const first = run(['search', 'special-target', '--approach', 'jev-hybrid', '--json']);
+  assert.equal(first.status, 0, first.stderr);
+  const index = join(root, '.cache', 'search-index.json');
+  const whole = readFileSync(index, 'utf8');
+  writeFileSync(index, whole.slice(0, Math.floor(whole.length / 2)));
+  const second = run(['search', 'special-target', '--approach', 'jev-hybrid', '--json'], { RULINGS_SEARCH_CACHE: '0' });
+  assert.equal(second.status, 0, second.stderr);
+  assert.deepEqual(JSON.parse(second.stdout).ordered, JSON.parse(first.stdout).ordered);
+  assert.doesNotThrow(() => JSON.parse(readFileSync(index, 'utf8')));
+});
+
 test('concurrent search processes cannot race past RULINGS_DAILY_CAP_USD', async (t) => {
   // Each stubbed Jev call costs 25,000 tokens * $0.042e-6 = $0.00105, and sleeps 150ms.
   // Cap is $0.0030 (room for at most 2 calls = $0.00210; a 3rd call would push to $0.00315 > $0.0030).
@@ -287,8 +301,9 @@ test('concurrent search processes cannot race past RULINGS_DAILY_CAP_USD', async
   const succeeded = results.filter((r) => r.status === 0);
   const capped = results.filter((r) => r.status === 4 && /daily spend cap reached/.test(r.stderr));
   const totalSpent = dailySpend(ledger);
+  const outcomes = results.map((r) => `${r.status}: ${r.stderr.trim().split('\n').slice(-2).join(' | ').slice(0, 300)}`).join('\n');
 
-  assert.ok(capped.length >= 4, `expected at least 4 concurrent callers to be blocked by cap, got ${capped.length} (succeeded=${succeeded.length})`);
+  assert.ok(capped.length >= 4, `expected at least 4 concurrent callers to be blocked by cap, got ${capped.length} (succeeded=${succeeded.length})\n${outcomes}`);
   assert.ok(succeeded.length <= 1, `at most 1 full 2-call search fits inside $0.003 cap, got ${succeeded.length}`);
   assert.ok(totalSpent <= 0.003 + 1e-9, `concurrent spend $${totalSpent.toFixed(5)} exceeded $0.003 cap`);
   assert.equal(existsSync(`${ledger}.reservations.json`), false, 'all reservations cleaned up after settlement');

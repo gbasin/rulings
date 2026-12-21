@@ -3,7 +3,7 @@
 // text and the register's statement of every ruling and proposal. It gathers candidates widely
 // and never filters by topic. Stage 2 (optional): one small-model pass reads the candidates and
 // picks and orders the relevant ones. Results are grouped by binding status, binding first.
-import { readFileSync, writeFileSync, existsSync, mkdirSync, statSync, readdirSync } from 'node:fs';
+import { readFileSync, writeFileSync, existsSync, mkdirSync, statSync, readdirSync, renameSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { tokens as baseTokens } from './relevance.mjs';
 import { loadConfig } from './config.mjs';
@@ -83,12 +83,17 @@ export function loadIndex(r) {
     const t = statSync(p).mtimeMs;
     const files = allRecordFiles(r);
     const corrFiles = correctionFiles(r);
-    const cached = JSON.parse(readFileSync(p, 'utf8'));
-    if (cached.version === INDEX_VERSION && cached.n === files.length && cached.corrCount === corrFiles.length && JSON.stringify(cached.partials) === JSON.stringify(partials) && files.every((f) => statSync(f).mtimeMs <= t) && corrFiles.every((f) => statSync(f).mtimeMs <= t)) return cached;
+    // Another process may be writing the file, or may have died while writing it. Rebuild then.
+    let cached = null;
+    try { cached = JSON.parse(readFileSync(p, 'utf8')); } catch {}
+    if (cached && cached.version === INDEX_VERSION && cached.n === files.length && cached.corrCount === corrFiles.length && JSON.stringify(cached.partials) === JSON.stringify(partials) && files.every((f) => statSync(f).mtimeMs <= t) && corrFiles.every((f) => statSync(f).mtimeMs <= t)) return cached;
   }
   const idx = buildIndex(r, partials);
   mkdirSync(r.cache, { recursive: true });
-  writeFileSync(p, JSON.stringify(idx));
+  // Write to a temporary file, then rename, so a concurrent reader never sees part of the file.
+  const tmp = `${p}.${process.pid}.${Math.random().toString(16).slice(2, 10)}.tmp`;
+  writeFileSync(tmp, JSON.stringify(idx), { flag: 'wx' });
+  renameSync(tmp, p);
   return idx;
 }
 
