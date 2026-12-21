@@ -30,4 +30,6 @@ approval_mode = "approve"
 | `rulings_status` | Change a ruling's status, for example `superseded by <id>` |
 | `rulings_audit` | Report supersession chains, holds, conflicts and likely one-time approvals |
 
+`rulings mcp` starts the same server as `rulings-mcp`, for clients that run the package's default command.
+
 `rulings-mcp` communicates over stdio. It starts no background daemon and unloads the model after five idle minutes.

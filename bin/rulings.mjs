@@ -11,6 +11,7 @@
 //   status <ruling> <status> [--no-push] [--remote R]   update a ruling's status header
 //   audit [--json] [--gold-repo PATH | --gold-root PATH]   deterministic maintenance findings
 //   check                          ruling immutability, status headers, proposal isolation, refusal scan
+//   mcp                            run the stdio MCP server (same as rulings-mcp)
 //   --version | --help             show version or usage
 import { existsSync, mkdirSync, readFileSync, writeFileSync, unlinkSync } from 'node:fs';
 import { join, basename, relative, resolve, sep } from 'node:path';
@@ -37,6 +38,11 @@ const usageText = () => {
 };
 
 const argv = process.argv.slice(2);
+if (argv.includes('mcp') && argv.indexOf('mcp') === argv.findIndex((x, i) => !x.startsWith('-') && argv[i - 1] !== '--repo')) {
+  // `rulings mcp` lets a client start the server from the package's default command, for example `npx rulings mcp`.
+  await import('./rulings-mcp.mjs');
+  await new Promise(() => {}); // the server exits the process when stdin closes
+}
 const flag = (name, dflt = null) => {
   const i = argv.indexOf(name);
   if (i < 0) return dflt;

@@ -87,6 +87,37 @@ test('rulings-mcp bin responds to initialize via stdio', async (t) => {
   assert.equal(resp.result.serverInfo.version, PKG.version);
 });
 
+test('rulings mcp starts the same server as rulings-mcp', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'rulings-mcp-sub-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  spawnSync(process.execPath, [BIN, 'init', dir, '--no-model'], { encoding: 'utf8' });
+
+  for (const args of [['mcp', '--repo', dir], ['--repo', dir, 'mcp']]) {
+    const child = spawn(process.execPath, [BIN, ...args], {
+      stdio: ['pipe', 'pipe', 'pipe'],
+      env: { ...process.env, RULINGS_ONE_TIME_GATE: 'off' },
+    });
+    let out = '';
+    child.stdout.on('data', (d) => { out += d; });
+    child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26' } }) + '\n');
+    child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list' }) + '\n');
+    child.stdin.end();
+    const code = await new Promise((resolve) => child.on('close', resolve));
+    assert.equal(code, 0, args.join(' '));
+    const [init, tools] = out.trim().split('\n').map((l) => JSON.parse(l));
+    assert.equal(init.result.serverInfo.name, 'rulings-mcp');
+    assert.equal(tools.result.tools.length, 6);
+  }
+});
+
+test('server.json matches package.json', () => {
+  const server = JSON.parse(readFileSync(new URL('../server.json', import.meta.url), 'utf8'));
+  assert.equal(server.name, PKG.mcpName);
+  assert.equal(server.version, PKG.version);
+  assert.equal(server.packages[0].version, PKG.version);
+  assert.ok(server.description.length <= 100);
+});
+
 test('rulings init avoids nested .git in existing repos, --repo trailing slash works, and bad --remote fails safely', (t) => {
   const parent = mkdtempSync(join(tmpdir(), 'rulings-parent-'));
   t.after(() => rmSync(parent, { recursive: true, force: true }));
