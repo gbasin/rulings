@@ -105,7 +105,19 @@ Claude Code reads `CLAUDE.md`, so append the instructions there if you use it.
 
 Run `rulings instructions` to read them before you append them.
 
-### 4. Try it
+### 4. Find the decisions you already made
+
+Run this in a project where you have used Claude Code or Codex.
+
+```sh
+rulings --repo /path/to/decisions bootstrap
+```
+
+It extracts what you typed and picked in that project's sessions over the last 30 days, and prints a prompt. Give the prompt to your agent. The agent drafts rulings from your exact words and asks you which ones still hold. Nothing binds until you confirm it.
+
+Use `--since 90d` or `--all` to look further back. See [Bootstrap](docs/cli.md#bootstrap) for what it reads and where it keeps the extract.
+
+### 5. Try it
 
 Start a session in your project and ask for a decision.
 

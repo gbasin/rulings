@@ -3,6 +3,8 @@
 // Global: [--repo PATH] (or set RULINGS_REPO / DECISIONS_REPO)
 //   init [dir]                     initialize a new rulings repository (rulings/, proposals/, .gitignore)
 //   instructions                   print the agent instructions block for AGENTS.md / CLAUDE.md
+//   bootstrap [--project DIR] [--since 30d|DATE | --all] [--agent claude,codex]   find decisions in this project's past agent sessions; prints a prompt for your agent
+//   bootstrap propose <drafts.jsonl> | pending | show <ref> | accept <id>... | reject <id>...   [--no-push] [--remote R]
 //   search "<subject>" [--no-model] [--json] [--limit N] [--approach NAME]   search standing rulings (default local-hybrid or rulings.config.json)
 //   search-batch <queries.jsonl> --out-index F [--out-model F]   {"id","query"} lines -> {"id","hits":[ids]}
 //   record <json-file|-> [--supersedes <id>] [--consulted <id>] [--force] [--allow-one-time] [--json] [--no-push] [--remote R]   record a ruling (words + the question)
@@ -141,6 +143,7 @@ if (argv[0] === 'init') {
       `  claude mcp add rulings -- rulings-mcp --repo ${quotedTarget}    # Claude Code`,
       `  codex mcp add rulings -- rulings-mcp --repo ${quotedTarget}     # Codex`,
       '  rulings instructions >> AGENTS.md                               # in each project: tell agents when to search and record',
+      `  rulings --repo ${quotedTarget} bootstrap                        # in each project: find decisions in past agent sessions`,
     ].join('\n'));
     process.exit(0);
   } catch (err) {
@@ -283,6 +286,77 @@ try {
       } else if (reviewData?.leads.length) {
         console.error([reviewData.instructions, ...reviewData.leads.map((lead) => lead.snippet)].join('\n'));
       }
+      break;
+    }
+    case 'bootstrap': {
+      const B = await import('../src/lib/bootstrap.mjs');
+      const usage = 'Usage: rulings bootstrap [--project DIR]... [--since 30d|8w|6m|YYYY-MM-DD | --all] [--agent claude,codex]\n       rulings bootstrap propose <drafts.jsonl> [--decider NAME] | pending | show <ref> | accept <id>... | reject <id>...';
+      if (bool('--help') || bool('-h')) { out(usage); break; }
+      const noPush = bool('--no-push'); const remote = rflag('--remote', 'origin');
+      const push = () => {
+        if (noPush) return 'not pushed (--no-push)';
+        const p = Rec.withRepoLock(r, () => Rec.pushWithRetry(r, { remote }));
+        return p.noRemote ? `not pushed (no "${remote}" remote; local only)` : `pushed to ${remote}`;
+      };
+      const line = ({ id, rec }) => `${id} | ${rec.date} | ${rec.reading || rec.words.replace(/\s+/g, ' ').slice(0, 160)}`;
+      const sub = ['propose', 'pending', 'show', 'accept', 'reject'].includes(rest[0]) ? rest.shift() : 'scan';
+      if (sub === 'pending') {
+        const items = B.pending(r);
+        out(items.length ? items.map(line).join('\n') : 'No unconfirmed bootstrap proposals.');
+        break;
+      }
+      if (sub === 'show') {
+        const entry = B.readEntries(r).find((e) => e.ref === rest[0]);
+        if (!entry) { console.error(`no entry ${rest[0]}`); process.exit(1); }
+        out(B.renderEntry(entry, { full: true }));
+        break;
+      }
+      if (sub === 'propose') {
+        const decider = rflag('--decider');
+        if (!rest[0]) throw new Error('bootstrap propose requires a <drafts.jsonl|-> argument');
+        const drafts = readArg(rest[0]).split('\n').map((l, i) => [l.trim(), i + 1]).filter(([l]) => l).map(([l, n]) => { try { return JSON.parse(l); } catch { throw new Error(`line ${n} is not valid JSON; nothing was filed`); } });
+        const { filed, rejected } = B.propose(r, drafts, { decider });
+        for (const f of filed) out(line(f));
+        for (const x of rejected) console.error(`refused ${x.ref}: ${x.reason}`);
+        out(`${filed.length} proposed, ${rejected.length} refused. Proposals never bind until you accept them.${filed.length ? ` Committed, ${push()}.` : ''}`);
+        if (rejected.length) process.exitCode = 3;
+        break;
+      }
+      if (sub === 'accept' || sub === 'reject') {
+        if (!rest.length || rest.some((a) => a.startsWith('-'))) throw new Error(`bootstrap ${sub} requires proposal ids`);
+        const done = B.settle(r, rest, { accept: sub === 'accept' });
+        for (const d of done) out(sub === 'accept' ? `ruling ${d.id} recorded at ${d.path}` : `dropped ${d.id}`);
+        out(`${done.length} ${sub === 'accept' ? 'confirmed' : 'dropped'}, committed, ${push()}`);
+        break;
+      }
+      const dirs = rflags('--project'); const all = bool('--all'); const sinceArg = rflag('--since');
+      const agents = rflags('--agent');
+      if (rest.length) throw new Error(`unexpected argument: ${rest[0]}\n${usage}`);
+      if (all && sinceArg) throw new Error('use --since or --all, not both');
+      const unknown = agents.filter((a) => !B.AGENTS.includes(a));
+      if (unknown.length) throw new Error(`unknown agent ${unknown[0]} (supported: ${B.AGENTS.join(', ')})`);
+      const project = (dirs.length ? dirs : [process.cwd()]).map((d) => resolve(d));
+      const entries = await B.collect({ dirs: project, since: all ? 0 : B.parseSince(sinceArg || '30d'), agents: agents.length ? agents : B.AGENTS });
+      const span = all ? 'all history' : `since ${sinceArg || '30d'}`;
+      if (!entries.length) {
+        out(`Found no answers from you in Claude Code or Codex sessions for ${project.join(', ')} (${span}).\nRun this in the project folder or pass --project. Pass --all to look further back. If the project folder was moved, also pass its old path with a second --project.`);
+        break;
+      }
+      const batches = B.writeScan(r, entries);
+      const tokens = Math.round(batches.reduce((n, b) => n + b.chars, 0) / 4000);
+      const fits = B.fittingDays(entries);
+      const count = new Set(entries.map((e) => e.session)).size;
+      console.error([
+        `Found ${entries.length} answers in ${count} session${count === 1 ? '' : 's'} for ${project.join(', ')} (${span}; ${entries.at(-1).date} to ${entries[0].date}).`,
+        `Your agent will read about ${tokens}k tokens.${fits ? ` That is more than one session can read well. Start with --since ${fits}d (about 150k tokens).` : ''}`,
+        'The extract stays in the ledger\'s .cache folder and is not committed.',
+        ...(process.stdout.isTTY ? ['', 'Give the prompt below to your agent:', ''] : []),
+      ].join('\n'));
+      const sh = (s) => (/^[\w@%+=:,./-]+$/.test(s) ? s : `'${s.replace(/'/g, "'\\''")}'`);
+      const self = `rulings --repo ${sh(r.root)}`;
+      out(readFileSync(new URL('../src/bootstrap-instructions.md', import.meta.url), 'utf8')
+        .replaceAll('{{LEDGER}}', r.root).replaceAll('{{DIR}}', B.workDir(r)).replaceAll('{{RULINGS}}', self).replaceAll('{{CMD}}', `${self} bootstrap`)
+        .replaceAll('{{BATCHES}}', batches.length === 1 ? 'batch-001.md' : `${batches.length} files (batch-001.md to batch-${String(batches.length).padStart(3, '0')}.md)`));
       break;
     }
     case 'search': {
