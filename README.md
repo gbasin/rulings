@@ -4,7 +4,7 @@ Coding agents start off great. Then the project gets big, or old, or a few more 
 
 I tried careful prompting and a well-structured repo. They help, but enough decisions pile up over time that they stop being enough. What about agent memory? It helps sometimes. It can just as easily cause trouble, because agents reword what you said, summarize it, or forget to maintain it.
 
-The best solution I've found is almost embarrassingly simple: a Git repository of my exact words. Agents are told to search it before they ask me something, and to add to it when I answer. Literally, my rulings.
+The best solution I've found is pretty simple: a Git repository of my exact words. Agents are told to search it before they ask me something, and to add to it when I answer. Literally, my rulings.
 
 Do you have to start from zero? No. `rulings bootstrap` goes through your past Claude Code and Codex sessions, finds decisions you already made, and has your agent ask which ones still hold.
 
