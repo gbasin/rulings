@@ -2,7 +2,7 @@
   "name": "rulings",
   "version": "0.3.0",
   "mcpName": "io.github.gbasin/rulings",
-  "description": "Git-backed immutable decision ledger with local hybrid search and MCP server for AI coding agents",
+  "description": "A Git repo of your decisions, in your exact words, that coding agents search before they ask. CLI and MCP server.",
   "license": "MIT",
   "author": "Gary Basin",
   "type": "module",

@@ -1,12 +1,12 @@
 # rulings
 
-Coding agents start off great. Then the project gets big, or old, or a few more people join, and they get confused. You know the feeling. You settled something three weeks ago, and here's a new session asking about it again. Or worse, not asking.
+Coding agents start off great. Then the project gets big, or old, or a few more people join. No matter how carefully you prompt or structure the repo, enough decisions pile up that the agents get confused. You settled something three weeks ago, and here's a new session asking about it again. Or worse, not asking.
 
-I tried careful prompting and a well-structured repo. They help, but enough decisions pile up over time that they stop being enough. What about agent memory? It helps sometimes. It can just as easily cause trouble, because agents reword what you said, summarize it, or forget to maintain it.
+Agent memory helps sometimes. It can just as easily cause trouble, because agents reword what you said, summarize it, or forget to maintain it.
 
-The best solution I've found is pretty simple: a Git repository of my exact words. Agents are told to search it before they ask me something, and to add to it when I answer. Literally, my rulings.
+The best solution I've found is a Git repository of my exact words. Agents are told to search it before they ask me something, and to add to it when I answer. Literally, my rulings.
 
-Do you have to start from zero? No. `rulings bootstrap` goes through your past Claude Code and Codex sessions, finds decisions you already made, and has your agent ask which ones still hold.
+You don't have to start from zero, either. `rulings bootstrap` goes through your past Claude Code and Codex sessions, finds decisions you already made, and has your agent ask which ones still hold.
 
 Here's an example. You tell Claude Code to stick with Postgres. A week later, a Codex session wants to add Pinecone. It finds this and follows it:
 
@@ -32,7 +32,7 @@ Ruled 2026-01-08 by Alice, by picking an option an agent wrote.
 - Add Redis for queues now
 ```
 
-Each ruling is a Markdown file in a repo you control. Search runs on your machine and doesn't need an API key, though it does download a 550 MB embedding model once.
+Each ruling is a Markdown file in a repo you control, which the docs call the ledger. Search runs on your machine and doesn't need an API key, though it does download a 550 MB embedding model once.
 
 ## How it works
 
@@ -43,9 +43,9 @@ Each ruling is a Markdown file in a repo you control. Search runs on your machin
 
 1. **Search first.** The agent searches your rulings before it asks you to decide something, and before it makes a product, design or architecture choice on its own.
 2. **Read the matches.** Search looks at keywords and meaning, so a question about Pinecone can turn up a ruling about second datastores. The agent opens the likely ones with `rulings_show` to see what you actually said. You can also have a provider [rerank the results](docs/search.md).
-3. **Follow it or ask.** Does a ruling clearly answer the question? The agent follows it and tells you which one, so you can overrule it. Is it a partial match, or do two rulings conflict? It asks you. Answers that should last get recorded. If you hedge, that gets saved too, but it doesn't bind.
+3. **Follow it or ask.** If a ruling clearly answers the question, the agent follows it and tells you which one, so you can overrule it. If it's only a partial match, or two rulings conflict, it asks you. Answers that should last get recorded. If you hedge, that gets saved too, but it doesn't bind.
 
-Why would an agent do any of this? Because your project instructions tell it to. It can still skip a step; see [Known limits](#known-limits).
+Agents do this because your project instructions tell them to. They can still skip a step; see [Known limits](#known-limits).
 
 ## Quickstart
 
@@ -111,13 +111,13 @@ Run `rulings instructions` to read them before you append them.
 
 ### 4. Find the decisions you already made
 
-Run this in a project where you have used Claude Code or Codex.
+Open Claude Code or Codex in a project where you've used either one, and tell it:
 
-```sh
-rulings --repo /path/to/decisions bootstrap
+```text
+Run `rulings --repo /path/to/decisions bootstrap` and follow the prompt it prints.
 ```
 
-This pulls out what you typed or picked in that project over the last 30 days and prints a prompt. Paste the prompt into your agent. It drafts rulings from your exact words, then asks you which ones still hold. A draft that misquotes you is refused, and nothing binds until you confirm it.
+The command pulls out what you typed or picked in that project over the last 30 days. Your agent drafts rulings from your exact words, then asks you which ones still hold. A draft that misquotes you is refused, and nothing binds until you confirm it.
 
 To go further back, use `--since 90d` or `--all`. [Bootstrap](docs/cli.md#bootstrap) covers what it reads and where that goes.
 
@@ -129,7 +129,7 @@ Start a session in your project and ask for a decision.
 Before writing any code, settle which database we build on.
 ```
 
-The agent searches the ledger, finds nothing and asks you. Answer it.
+If there's no ruling on it yet, the agent asks you. Answer it.
 
 ```text
 Postgres only. No second datastore until we outgrow it.
@@ -155,20 +155,18 @@ If a supported provider key is set in the environment, recording also sends the 
 
 Memory is what the agent chose to remember, in its own words, and it can rewrite that whenever it likes. That's fine for preferences and general context.
 
-A ruling is what you said, plus the question you were answering and where you said it. It doesn't get edited. Changed your mind? Record a new one that replaces it, and Git keeps both. I use both memory and rulings.
+A ruling is what you said, plus the question you were answering, the options you were shown, and where you said it. It isn't meant to be edited, and `rulings check` fails if someone does. I use both memory and rulings.
 
-## What a ruling keeps
-
-A ruling keeps the words you used, the question you answered, any options you were shown, and a pointer to the session and message where you answered.
+## Common cases
 
 - **You change your mind.** Record a new ruling that supersedes the old one. Both stay on file.
-- **You haven't decided yet.** `rulings lean` saves a preference or open question. Agents can find it, but it never binds.
-- **An approval applies once.** "Yes, merge this PR" should not become a standing instruction. `rulings record` refuses common one-time approvals; see [how the check works](docs/cli.md#when-an-approval-applies-only-once).
+- **You're not sure yet.** `rulings lean` saves a preference or open question. Agents can find it, but it never binds.
+- **You approve something once.** "Yes, merge this PR" is not a policy. `rulings record` refuses common one-time approvals; see [how the check works](docs/cli.md#when-an-approval-applies-only-once).
 - **Someone edits a ruling.** `rulings check` compares each ruling with the commit that added it, and fails if the words, question, options or source pointers changed. It needs the repository's Git history. See [Teams and integrity](docs/teams.md).
 
 ## Known limits
 
-- **Agents can skip the search.** Nothing forces them to look. I went through 123 questions my agents asked me over two weeks, and they had searched first on 96 of them. Pretty good, not perfect. If an agent makes a decision without citing a ruling or asking you, tell it to check.
+- **Agents can skip the search.** Nothing forces them to look. I had an agent audit 123 questions mine asked me over two weeks, and they had searched first on 96 of them. Pretty good, not perfect. If an agent makes a decision without citing a ruling or asking you, tell it to check.
 - **There's no access control.** Anyone who can push to the repo can record a ruling.
 - **I've only tested Claude Code and Codex.** Cursor and other MCP clients may well work. `bootstrap` only reads Claude Code and Codex sessions.
 
@@ -176,7 +174,7 @@ A ruling keeps the words you used, the question you answered, any options you we
 
 - [Agents and tools](docs/agents.md): tested agents, session ids, Codex approvals, the six MCP tools
 - [Search](docs/search.md): how search ranks, provider reranking with Jev, repository settings
-- [CLI](docs/cli.md): commands, recording by hand, environment variables
+- [CLI](docs/cli.md): commands, bootstrap, recording by hand, environment variables
 - [Teams and integrity](docs/teams.md): sharing a ledger, pushes, the CI check
 
 ## Development
