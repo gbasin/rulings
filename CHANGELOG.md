@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.0](https://github.com/gbasin/rulings/compare/v0.2.5...v0.3.0) (2026-12-22)
+
+
+### Features
+
+* rulings bootstrap finds decisions in past agent sessions ([#16](https://github.com/gbasin/rulings/issues/16)) ([5c7f3f3](https://github.com/gbasin/rulings/commit/5c7f3f3a087c8657ac5f4df7b9e1c83ba5e873a4))
+
 ## [0.2.5](https://github.com/gbasin/rulings/compare/v0.2.4...v0.2.5) (2026-12-21)
 
 
