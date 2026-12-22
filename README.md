@@ -1,6 +1,8 @@
 # rulings
 
-Your coding agents keep asking questions you already answered. `rulings` saves each decision you make in Git, with the question you answered, and tells agents to look it up before they ask again.
+On a big enough project, built over time or with a team, coding agents get confused. Enough decisions get made that careful prompting and a well-structured repository cannot carry them all. Agent memory helps sometimes. It can as easily cause trouble, because agents reword and summarize what you said, or stop maintaining it.
+
+`rulings` is a Git repository of the exact words and instructions you gave. Your agents are prompted to search it before they ask you something, and to record your answer when you give one. They are, literally, your rulings.
 
 You tell Claude Code to stick with Postgres. A week later a Codex session wants to add Pinecone. It finds this ruling, follows it and tells you which one it used. Here is an excerpt:
 
@@ -125,7 +127,7 @@ Should we add Pinecone for retrieval?
 
 The agent should find your earlier answer, cite its id and plan around Postgres without asking you again. Pinecone never came up in the first conversation; the ruling applies because it would be a second datastore.
 
-![A Claude Code session is asked whether to add Pinecone. It calls rulings, then answers no and cites a ruling: Postgres only, no second datastore until we outgrow it.](https://raw.githubusercontent.com/gbasin/rulings/main/demo/agent-session.gif)
+![A Claude Code session is asked whether to add Pinecone. It calls rulings, then answers no and cites a ruling: Postgres only, no second datastore until we outgrow it.](https://raw.githubusercontent.com/gbasin/rulings/main/demo/agent-session.png)
 
 ### What recording does
 
