@@ -1,10 +1,12 @@
 # rulings
 
-On a big enough project, built over time or with a team, coding agents get confused. Enough decisions get made that careful prompting and a well-structured repository cannot carry them all. Agent memory helps sometimes. It can as easily cause trouble, because agents reword and summarize what you said, or stop maintaining it.
+If you work on a big enough project with coding agents, over time or with a team, you find that no matter how carefully you prompt or structure the repo, enough decisions pile up that the agents get confused. Agent memory helps sometimes, but it can just as easily cause trouble: agents reword what you said, summarize it, or stop maintaining it.
 
-`rulings` is a Git repository of the exact words and instructions you gave. Your agents are prompted to search it before they ask you something, and to record your answer when you give one. They are, literally, your rulings.
+The best fix I've found is a Git repository of my exact words. Agents are prompted to search it before they ask me something, and to add to it when I answer. They're literally my rulings.
 
-You tell Claude Code to stick with Postgres. A week later a Codex session wants to add Pinecone. It finds this ruling, follows it and tells you which one it used. Here is an excerpt:
+You don't have to start from zero either. `rulings bootstrap` goes through your past Claude Code and Codex sessions, finds decisions you already made, and has your agent ask which ones still hold.
+
+Here's what one looks like. You tell Claude Code to stick with Postgres. A week later a Codex session wants to add Pinecone, finds this, and follows it:
 
 ```markdown
 ---
@@ -28,7 +30,7 @@ Ruled 2026-01-08 by Alice, by picking an option an agent wrote.
 - Add Redis for queues now
 ```
 
-Each ruling is one Markdown file in a Git repository you control. Search runs on your machine by default and needs no API key. The embedding model it uses is a one-time download of about 550 MB.
+Each ruling is a Markdown file in a repo you control. Search runs on your machine and doesn't need an API key, though it does download a 550 MB embedding model once.
 
 ## How it works
 
@@ -37,11 +39,11 @@ Each ruling is one Markdown file in a Git repository you control. Search runs on
   <img src="https://raw.githubusercontent.com/gbasin/rulings/main/docs/img/how-it-works-light.svg" alt="The agent searches a Git ledger using keywords and local embeddings. An optional provider reranks the matches. The agent reads likely rulings, follows and cites one that clearly applies, or asks you and records a lasting answer.">
 </picture>
 
-1. **Search before deciding.** The agent searches the ledger before it asks you to decide something, and before it makes a product, design or architecture choice itself.
-2. **Read the likely matches.** Search combines a keyword match with a meaning match, so a question about Pinecone can turn up a ruling about a second datastore. The agent opens each likely ruling with `rulings_show` to check its words and status. A provider can rerank the shortlist; see [Search](docs/search.md).
-3. **Follow or ask.** The agent follows a ruling only when it clearly answers the same question and no other ruling conflicts with it or narrows it. It cites the id so you can overrule it. Otherwise it asks you. It records answers that should last, and saves a hedge as a lean that does not bind.
+1. **Search first.** The agent searches your rulings before it asks you to decide something, and before it makes a product, design or architecture choice on its own.
+2. **Read the matches.** Search looks at both keywords and meaning, so a question about Pinecone can turn up a ruling about second datastores. The agent opens the likely ones with `rulings_show` to check what you actually said. You can also have a provider [rerank the results](docs/search.md).
+3. **Follow it or ask.** If a ruling clearly answers the question, the agent follows it and tells you which one, so you can overrule it. If it's a partial match, or two rulings conflict, it asks you. Answers that should last get recorded. If you hedge, that's saved too, but it doesn't bind anyone.
 
-The agent does this because your project instructions tell it to. It can still skip a search; see [Known limits](#known-limits).
+All of this happens because your project instructions say so, and an agent can still skip it. See [Known limits](#known-limits).
 
 ## Quickstart
 
@@ -113,9 +115,9 @@ Run this in a project where you have used Claude Code or Codex.
 rulings --repo /path/to/decisions bootstrap
 ```
 
-It extracts what you typed and picked in that project's sessions over the last 30 days, and prints a prompt. Give the prompt to your agent. The agent drafts rulings from your exact words and asks you which ones still hold. Nothing binds until you confirm it.
+This pulls out what you typed or picked in that project over the last 30 days and prints a prompt. Paste the prompt into your agent. It drafts rulings from your exact words, then asks you which ones still hold. A draft that misquotes you is refused, and nothing binds until you confirm it.
 
-Use `--since 90d` or `--all` to look further back. See [Bootstrap](docs/cli.md#bootstrap) for what it reads and where it keeps the extract.
+To go further back, use `--since 90d` or `--all`. [Bootstrap](docs/cli.md#bootstrap) covers what it reads and where that goes.
 
 ### 5. Try it
 
@@ -149,9 +151,9 @@ If a supported provider key is set in the environment, recording also sends the 
 
 ## How this differs from agent memory
 
-Agent memory stores what an agent chose to remember, in the agent's words, and the agent can rewrite it. It suits preferences and project context.
+Memory is what the agent decided to remember, in its own words, and it can rewrite it whenever it likes. That's fine for preferences and general context.
 
-A ruling keeps the answer you typed or picked, the question you answered and a pointer to the conversation. To change a decision you record a new ruling that supersedes the old one, and Git keeps both. Use both tools.
+A ruling is what you said, along with the question you were answering and where you said it. It doesn't get edited. If you change your mind, you record a new one that replaces it, and Git keeps both. I use both.
 
 ## What a ruling keeps
 
@@ -164,9 +166,9 @@ A ruling keeps the words you used, the question you answered, any options you we
 
 ## Known limits
 
-- **Agents can skip the search.** In testing, Claude Code sometimes skipped the ledger when the prompt asked for a short answer. If an agent answers a decision question without citing a ruling or asking you, tell it to check the ledger.
-- **Team use has no access control yet.** Anyone who can push to the repository can record a ruling.
-- **Cursor and other MCP clients are untested.** Claude Code and Codex are tested with the quickstart.
+- **Agents can skip the search.** Nothing forces them to look. I went through 123 questions my agents asked me over two weeks, and they had searched first on 96 of them. If one answers a decision question without citing a ruling or asking you, tell it to check.
+- **There's no access control.** Anyone who can push to the repo can record a ruling.
+- **I've only tested Claude Code and Codex.** Cursor and other MCP clients may well work. `bootstrap` only reads Claude Code and Codex sessions.
 
 ## Reference
 
