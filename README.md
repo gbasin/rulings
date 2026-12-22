@@ -1,12 +1,14 @@
 # rulings
 
-If you work on a big enough project with coding agents, over time or with a team, you find that no matter how carefully you prompt or structure the repo, enough decisions pile up that the agents get confused. Agent memory helps sometimes, but it can just as easily cause trouble: agents reword what you said, summarize it, or stop maintaining it.
+Coding agents start off great. Then the project gets big, or old, or a few more people join, and they get confused. You know the feeling. You settled something three weeks ago, and here's a new session asking about it again. Or worse, not asking.
 
-The best fix I've found is a Git repository of my exact words. Agents are prompted to search it before they ask me something, and to add to it when I answer. They're literally my rulings.
+I tried careful prompting and a well-structured repo. They help, but enough decisions pile up over time that they stop being enough. What about agent memory? It helps sometimes. It can just as easily cause trouble, because agents reword what you said, summarize it, or forget to maintain it.
 
-You don't have to start from zero either. `rulings bootstrap` goes through your past Claude Code and Codex sessions, finds decisions you already made, and has your agent ask which ones still hold.
+The best solution I've found is almost embarrassingly simple: a Git repository of my exact words. Agents are told to search it before they ask me something, and to add to it when I answer. Literally, my rulings.
 
-Here's what one looks like. You tell Claude Code to stick with Postgres. A week later a Codex session wants to add Pinecone, finds this, and follows it:
+Do you have to start from zero? No. `rulings bootstrap` goes through your past Claude Code and Codex sessions, finds decisions you already made, and has your agent ask which ones still hold.
+
+Here's an example. You tell Claude Code to stick with Postgres. A week later, a Codex session wants to add Pinecone. It finds this and follows it:
 
 ```markdown
 ---
@@ -40,10 +42,10 @@ Each ruling is a Markdown file in a repo you control. Search runs on your machin
 </picture>
 
 1. **Search first.** The agent searches your rulings before it asks you to decide something, and before it makes a product, design or architecture choice on its own.
-2. **Read the matches.** Search looks at both keywords and meaning, so a question about Pinecone can turn up a ruling about second datastores. The agent opens the likely ones with `rulings_show` to check what you actually said. You can also have a provider [rerank the results](docs/search.md).
-3. **Follow it or ask.** If a ruling clearly answers the question, the agent follows it and tells you which one, so you can overrule it. If it's a partial match, or two rulings conflict, it asks you. Answers that should last get recorded. If you hedge, that's saved too, but it doesn't bind anyone.
+2. **Read the matches.** Search looks at keywords and meaning, so a question about Pinecone can turn up a ruling about second datastores. The agent opens the likely ones with `rulings_show` to see what you actually said. You can also have a provider [rerank the results](docs/search.md).
+3. **Follow it or ask.** Does a ruling clearly answer the question? The agent follows it and tells you which one, so you can overrule it. Is it a partial match, or do two rulings conflict? It asks you. Answers that should last get recorded. If you hedge, that gets saved too, but it doesn't bind.
 
-All of this happens because your project instructions say so, and an agent can still skip it. See [Known limits](#known-limits).
+Why would an agent do any of this? Because your project instructions tell it to. It can still skip a step; see [Known limits](#known-limits).
 
 ## Quickstart
 
@@ -151,9 +153,9 @@ If a supported provider key is set in the environment, recording also sends the 
 
 ## How this differs from agent memory
 
-Memory is what the agent decided to remember, in its own words, and it can rewrite it whenever it likes. That's fine for preferences and general context.
+Memory is what the agent chose to remember, in its own words, and it can rewrite that whenever it likes. That's fine for preferences and general context.
 
-A ruling is what you said, along with the question you were answering and where you said it. It doesn't get edited. If you change your mind, you record a new one that replaces it, and Git keeps both. I use both.
+A ruling is what you said, plus the question you were answering and where you said it. It doesn't get edited. Changed your mind? Record a new one that replaces it, and Git keeps both. I use both memory and rulings.
 
 ## What a ruling keeps
 
@@ -166,7 +168,7 @@ A ruling keeps the words you used, the question you answered, any options you we
 
 ## Known limits
 
-- **Agents can skip the search.** Nothing forces them to look. I went through 123 questions my agents asked me over two weeks, and they had searched first on 96 of them. If one answers a decision question without citing a ruling or asking you, tell it to check.
+- **Agents can skip the search.** Nothing forces them to look. I went through 123 questions my agents asked me over two weeks, and they had searched first on 96 of them. Pretty good, not perfect. If an agent makes a decision without citing a ruling or asking you, tell it to check.
 - **There's no access control.** Anyone who can push to the repo can record a ruling.
 - **I've only tested Claude Code and Codex.** Cursor and other MCP clients may well work. `bootstrap` only reads Claude Code and Codex sessions.
 
