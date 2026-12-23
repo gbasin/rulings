@@ -42,7 +42,7 @@ Each ruling is a Markdown file in a repo you control, which the docs call the le
 </picture>
 
 1. **Search first.** The agent searches your rulings before it asks you to decide something, and before it makes a product, design or architecture choice on its own.
-2. **Read the matches.** Search looks at keywords and meaning, so a question about Pinecone can turn up a ruling about second datastores. The agent opens the likely ones with `rulings_show` to see what you actually said. You can also have a provider [rerank the results](docs/search.md).
+2. **Read the matches.** Search looks at keywords and meaning, so a question about Pinecone can turn up a ruling about second datastores. The agent opens the likely ones with `rulings_show` to see what you actually said. I also have a second model [score the matches](#the-search-setup-i-use).
 3. **Follow it or ask.** If a ruling clearly answers the question, the agent follows it and tells you which one, so you can overrule it. If it's only a partial match, or two rulings conflict, it asks you. Answers that should last get recorded. If you hedge, that gets saved too, but it doesn't bind.
 
 Agents do this because your project instructions tell them to. They can still skip a step; see [Known limits](#known-limits).
@@ -150,6 +150,26 @@ The agent should find your earlier answer, cite its id and plan around Postgres 
 Recording commits the ruling to Git, and pushes if the repository has an `origin` remote.
 
 If a supported provider key is set in the environment, recording also sends the question, your answer and the options to that provider to check for a one-time approval. Set `RULINGS_ONE_TIME_GATE=off` to turn that off.
+
+## The search setup I use
+
+The default search is local and free. On my own ledger, I add [Jev](https://typesafe.ai), a model that returns a probability instead of text. It works in three passes:
+
+1. **Shortlist, on your machine.** Keywords and embeddings narrow the ledger to 400 rulings.
+2. **Is it relevant?** Jev scores all 400 against the question.
+3. **Does it answer the question?** Jev scores the top 150 again, more strictly, and that decides the order.
+
+What I like most is that it can say no. Similarity search always returns something. Jev's scores have a cutoff, so when nothing passes, the agent is told there's probably no ruling and asks me.
+
+I tested it on 60 questions against my ledger of about 2,800 searchable rulings. Of the 40 questions with a ruling to find, it ranked a right one first on 36. Of the 20 without one, it said so on 19. A search took about a second and cost about 0.4 cents. I picked the settings using those same questions, so expect somewhat worse on yours.
+
+To use it, get a TypeSafe key, set `TYPESAFE_API_KEY`, and add this `rulings.config.json` to your ledger:
+
+```json
+{ "approach": "jev-hybrid" }
+```
+
+This sends your question and the shortlisted rulings to TypeSafe. [Search](docs/search.md) covers the other approaches.
 
 ## How this differs from agent memory
 
