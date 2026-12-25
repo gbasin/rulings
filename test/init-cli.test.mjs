@@ -163,6 +163,7 @@ test('rulings instructions prints the agent block and init points to it', () => 
     assert.equal(initRes.status, 0, initRes.stderr);
     assert.match(initRes.stdout, /rulings instructions >> AGENTS\.md/);
     assert.match(initRes.stdout, /claude mcp add rulings/);
+    assert.match(initRes.stdout, /Optional: .*Jev reranking \(needs a TypeSafe key\)/);
     assert.doesNotMatch(initRes.stdout + initRes.stderr, /Embedding model|Downloading/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
