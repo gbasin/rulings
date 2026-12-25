@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.0](https://github.com/gbasin/rulings/compare/v0.3.0...v0.4.0) (2026-12-25)
+
+
+### Features
+
+* point to the Jev search setup after init; say it isn't only for code ([#20](https://github.com/gbasin/rulings/issues/20)) ([b17a349](https://github.com/gbasin/rulings/commit/b17a349adc9086aae934ef29760096daed57e3f7))
+
 ## [0.3.0](https://github.com/gbasin/rulings/compare/v0.2.5...v0.3.0) (2026-12-22)
 
 
