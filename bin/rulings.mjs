@@ -144,6 +144,7 @@ if (argv[0] === 'init') {
       `  codex mcp add rulings -- rulings-mcp --repo ${quotedTarget}     # Codex`,
       '  rulings instructions >> AGENTS.md                               # in each project: tell agents when to search and record',
       `  rulings --repo ${quotedTarget} bootstrap                        # in each project: find decisions in past agent sessions`,
+      'Optional: search is local and free. To add Jev reranking (needs a TypeSafe key), see https://github.com/gbasin/rulings#the-search-setup-i-use',
     ].join('\n'));
     process.exit(0);
   } catch (err) {

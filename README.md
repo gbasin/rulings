@@ -8,6 +8,8 @@ The best solution I've found is a Git repository of my exact words. Agents are t
 
 You don't have to start from zero, either. `rulings bootstrap` goes through your past Claude Code and Codex sessions, finds decisions you already made, and has your agent ask which ones still hold.
 
+It isn't only for code. My own rulings also cover product, design, compliance and vendors. Other agents that support MCP should work too, but I've only tested coding agents.
+
 Here's an example. You tell Claude Code to stick with Postgres. A week later, a Codex session wants to add Pinecone. It finds this and follows it:
 
 ```markdown
