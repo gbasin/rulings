@@ -505,14 +505,21 @@ test('MCP stdio executes concurrent rulings_search requests in parallel while se
   mkdirSync(join(repo, '.cache'), { recursive: true });
   const embedStub = join(repo, '.cache', 'embed-par.mjs');
   const jevStub = join(repo, '.cache', 'jev-par.mjs');
+  const jevLog = join(repo, '.cache', 'jev-par.log');
   writeFileSync(embedStub, 'export default async (texts) => texts.map(() => new Float32Array([0.8, 0.2, 0.1, 0.3]));');
   writeFileSync(jevStub, `
+    import { appendFileSync } from 'node:fs';
     export default async (state, qs) => {
-      await new Promise((r) => setTimeout(r, 120));
-      return {
-        usage: { input_tokens: 50 },
-        answers: Object.fromEntries(Object.keys(qs).map((k) => [k, { noul: 0.7 }])),
-      };
+      appendFileSync(${JSON.stringify(jevLog)}, '+\\n');
+      try {
+        await new Promise((r) => setTimeout(r, 120));
+        return {
+          usage: { input_tokens: 50 },
+          answers: Object.fromEntries(Object.keys(qs).map((k) => [k, { noul: 0.7 }])),
+        };
+      } finally {
+        appendFileSync(${JSON.stringify(jevLog)}, '-\\n');
+      }
     };
   `);
 
@@ -552,21 +559,25 @@ test('MCP stdio executes concurrent rulings_search requests in parallel while se
 
   t.after(() => new Promise((resolve) => { proc.once('close', resolve); proc.stdin.end(); }));
 
-  // Warm first call so stub module loading doesn't skew concurrency timing.
+  // Warm first call so stub module loading doesn't skew concurrency tracking.
   const warm = await req(1, 'tools/call', { name: 'rulings_search', arguments: { query: 'warm up' } });
   assert.equal(warm.result.isError, undefined, warm.result.content[0].text);
 
-  // 3 concurrent calls each doing 2x 120ms = 240ms work.
-  // Serialized would take >= 720ms; parallel should finish well under 600ms.
-  const t0 = Date.now();
+  // Assert genuine concurrent overlap in the stub trace instead of a flaky wall-clock threshold.
+  writeFileSync(jevLog, '');
   const [a, b, c] = await Promise.all([
     req(2, 'tools/call', { name: 'rulings_search', arguments: { query: 'parallel query A' } }),
     req(3, 'tools/call', { name: 'rulings_search', arguments: { query: 'parallel query B' } }),
     req(4, 'tools/call', { name: 'rulings_search', arguments: { query: 'parallel query C' } }),
   ]);
-  const elapsed = Date.now() - t0;
   for (const r of [a, b, c]) assert.equal(r.result.isError, undefined, r.result.content[0].text);
-  assert.ok(elapsed < 600, `expected 3 parallel searches in <600ms (serialized >=720ms), took ${elapsed}ms`);
+  let active = 0;
+  let maxInFlight = 0;
+  for (const ev of readFileSync(jevLog, 'utf8').trim().split('\n').filter(Boolean)) {
+    active += ev === '+' ? 1 : -1;
+    if (active > maxInFlight) maxInFlight = active;
+  }
+  assert.ok(maxInFlight >= 2, `expected concurrent rulings_search overlap (maxInFlight >= 2), got ${maxInFlight}`);
 
   // Concurrent writes remain serialized and both land cleanly.
   const [w1, w2] = await Promise.all([

@@ -35,8 +35,8 @@ import { isCacheEnabled, resolveExactId } from './search-cache.mjs';
 export const DEFAULT_DAEMON_IDLE_MS = 30 * 60 * 1000;
 const START_LOCK_STALE_MS = 15 * 1000;
 const START_WAIT_MS = 3000;
-const SHUTDOWN_WAIT_MS = 1500;
 const SHUTDOWN_DEADLINE_MS = 5000;
+const UPGRADE_DRAIN_MS = 180 * 1000;
 const HEARTBEAT_INTERVAL_MS = 15 * 1000;
 const IDLE_SOCKET_TIMEOUT_MS = 10 * 1000;
 const SPAWN_FAIL_COOLDOWN_MS = 10 * 1000;
@@ -447,6 +447,8 @@ export function createSearchDaemonServer({
   sockPath = undefined,
   metaPath = undefined,
   idleMs: rawIdleMs = undefined,
+  shutdownDeadlineMs = SHUTDOWN_DEADLINE_MS,
+  upgradeDrainMs = UPGRADE_DRAIN_MS,
   onExit = null,
 } = {}) {
   const idleMs = rawIdleMs !== undefined ? rawIdleMs : parseIdleMs(process.env.RULINGS_DAEMON_IDLE_MS);
@@ -604,7 +606,7 @@ export function createSearchDaemonServer({
           }
           if (req.op === 'shutdown') {
             send({ ok: true, pid: process.pid });
-            setImmediate(() => { void shutdown(); });
+            setImmediate(() => { void shutdown({ drainMs: upgradeDrainMs }); });
             return;
           }
           if (closing) {
@@ -681,11 +683,11 @@ export function createSearchDaemonServer({
     });
   });
 
-  async function shutdown() {
+  async function shutdown({ drainMs = shutdownDeadlineMs } = {}) {
     if (closing) return;
     closing = true;
     clearIdleTimer();
-    const deadline = Date.now() + SHUTDOWN_DEADLINE_MS;
+    const deadline = Date.now() + drainMs;
     for (const s of activeSockets) {
       if (!s._handling) {
         try { s.destroy(); } catch {}

@@ -144,8 +144,12 @@ function aliasFilesSig(files) {
   }
   return parts.join('|');
 }
-function laterAliases(path) {
-  const root = path.replace(/\/(?:rulings|proposals)\/(?:[^/]+\/)*[^/]+\.md$/, '');
+function deriveRepoRoot(filePath, explicitRoot = null) {
+  if (explicitRoot) return explicitRoot;
+  return filePath.replace(/^(.*)\/(?:rulings|proposals)\/(?:[^/]+\/)*[^/]+\.md$/, '$1');
+}
+function laterAliases(path, explicitRoot = null) {
+  const root = deriveRepoRoot(path, explicitRoot);
   const files = aliasFiles(root);
   const sig = aliasFilesSig(files);
   const cached = aliasCache.get(root);
@@ -162,8 +166,8 @@ function laterAliases(path) {
   }
   return aliasCache.get(root).map.get(basename(path, '.md')) || [];
 }
-function correctionSummaryFor(path, name) {
-  const root = path.replace(/\/(?:rulings|proposals)\/(?:[^/]+\/)*[^/]+\.md$/, '');
+function correctionSummaryFor(path, name, explicitRoot = null) {
+  const root = deriveRepoRoot(path, explicitRoot);
   const corrPath = join(root, 'corrections', `${name}.md`);
   if (!existsSync(corrPath)) return null;
   const body = readFileSync(corrPath, 'utf8');
@@ -173,7 +177,8 @@ function correctionSummaryFor(path, name) {
   return text || null;
 }
 
-export function parseRulingFile(path) {
+export function parseRulingFile(path, opts = {}) {
+  const explicitRoot = opts && typeof opts === 'object' ? (opts.root || null) : null;
   const src = readFileSync(path, 'utf8');
   const head = (src.match(/^---\n([\s\S]*?)\n---\n/) || [])[1] || '';
   const status = (head.match(/^status: (.*)$/m) || [])[1] || '';
@@ -191,12 +196,12 @@ export function parseRulingFile(path) {
     .map((o) => o.replace(/\s*\*\*\(picked\)\*\*/g, '').replace(/\s*\(picked\)(?=\s*(?:\(marked recommended\))?$)/g, '').replace(/\s*\(marked recommended\)/g, '').trim())
     .filter(Boolean);
   const pickedOption = pickedOptions.length ? pickedOptions.join('; ') : null;
-  const correctionSummary = correctionSummaryFor(path, name);
+  const correctionSummary = correctionSummaryFor(path, name, explicitRoot);
   const statement = (body.match(/The register's statement: (.*)/) || [])[1] || '';
   const flags = [...section(body, 'Flags \\(set by the importer\\)').split('\n').filter((l) => l.startsWith('- ')).map((l) => l.slice(2).split(/[: ]/)[0]), ...(isNew && field('flags') ? field('flags').split(/,\s*/) : [])];
   const topic = field('topic');
   const aliases = [...(field('aliases') && field('aliases') !== 'none' ? field('aliases').split(/,\s*/) : []), ...(field('series-numbers') && field('series-numbers') !== 'none' ? field('series-numbers').split(/,\s*/) : [])];
-  aliases.push(...laterAliases(path));
+  aliases.push(...laterAliases(path, explicitRoot));
   const regKey = (field('id').match(/entry (\S+)/) || [])[1] || null;
   const date = field('date').slice(0, 10) || (src.match(/Ruled (\d{4}-\d{2}-\d{2})/) || [])[1] || '';
   return { name, path, status, disposition, isNew, words, question, fullQuestion: quotes(qsec) || question, options, pickedOption, correctionSummary, statement, flags, topic, aliases, regKey, date, decider: field('decider') || null, kind: field('kind') };
@@ -224,7 +229,7 @@ export function findRecord(r, id) {
   for (const p of files) if (basename(p, '.md') === raw) return p;
   for (const p of files) if (basename(p, '.md').toLowerCase() === rawLower) return p;
 
-  const parsed = files.map((p) => [p, parseRulingFile(p)]);
+  const parsed = files.map((p) => [p, parseRulingFile(p, { root: r.root })]);
   // 2. Exact-case regKey / alias, then case-insensitive regKey / alias.
   for (const [p, x] of parsed) {
     if (x.regKey === raw || x.aliases.includes(raw)) return p;

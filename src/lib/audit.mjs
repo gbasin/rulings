@@ -70,7 +70,7 @@ function scanGoldDocs({ goldRoot, goldRepo }, statuses) {
 }
 
 export function audit(repo, options = {}) {
-  const rulings = allRecordFiles(repo).filter((path) => path.startsWith(`${repo.rulings}/`)).map(parseRulingFile);
+  const rulings = allRecordFiles(repo).filter((path) => path.startsWith(`${repo.rulings}/`)).map((path) => parseRulingFile(path, { root: repo.root }));
   const statuses = new Map(rulings.map(({ name, status }) => [name, status]));
   const proposals = new Set(proposalFiles(repo).map((path) => basename(path, '.md')));
   const statusFor = (id) => statuses.get(id);
