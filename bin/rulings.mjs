@@ -21,6 +21,7 @@ import { execFileSync } from 'node:child_process';
 import * as L from '../src/lib/rulings.mjs';
 import * as Rec from '../src/lib/record.mjs';
 import * as S from '../src/lib/search.mjs';
+import { notifyDaemonWarm, searchViaDaemonOrLocal } from '../src/lib/search-daemon.mjs';
 
 const pkgVersion = () => {
   try {
@@ -259,6 +260,7 @@ try {
         return w;
       });
       const relPath = relative(r.root, path);
+      notifyDaemonWarm(r);
       let reviewData = null;
       let reviewError = null;
       if (cmd === 'record' && !rec.withdrawn) {
@@ -367,7 +369,7 @@ try {
       if (!approach || !rest.join(' ').trim()) throw new Error('Provide a search subject and a valid approach');
       if (noModel) { const res = await S.search(r, rest.join(' '), { limit }); out(json ? JSON.stringify(res) : S.formatResult(res)); break; }
       let res;
-      try { res = await S.deepSearch(r, rest.join(' '), { approach, explicitApproach }); }
+      try { res = await searchViaDaemonOrLocal(r, rest.join(' '), { approach, explicitApproach }); }
       catch (e) { if (!e.failures) throw e; console.error(S.formatIncomplete(e)); if (json) out(JSON.stringify({ query: rest.join(' '), error: e.message, failures: e.failures, wordMatches: e.partial?.wordMatches })); process.exit(4); }
       out(json ? JSON.stringify({ ...res, groups: res.groups.map((g) => ({ label: g.label, conflict: g.conflict, ids: g.ids, decides: Object.fromEntries(g.hits.map((h) => [h.name, h.decides])), partials: g.hits.flatMap((h) => h.partials || []) })) }) : S.formatDeep(res));
       break;
@@ -383,7 +385,7 @@ try {
         if (outIndex) wi.push(JSON.stringify({ id: q.id, hits: (await S.search(r, q.query, {})).ordered }));
         if (outModel) {
           try {
-            const d = await S.deepSearch(r, q.query, { approach, explicitApproach });
+            const d = await searchViaDaemonOrLocal(r, q.query, { approach, explicitApproach });
             const { ranking, wordMatches, candidates, candidatesCapped, maxCandidates, confirmed, calls, cost, ms, stage0, cached, exactId, fallbackFrom } = d;
             const preview = ranking ? { ranking, wordMatches, candidates, candidatesCapped, maxCandidates, confirmed, calls, cost, ms, ...(stage0 ? { stage0 } : {}), ...(cached ? { cached } : {}), ...(exactId ? { exactId } : {}), ...(fallbackFrom ? { fallbackFrom } : {}) } : {};
             wm.push(JSON.stringify({ id: q.id, hits: d.ordered, held: d.heldIds, ...preview }));
@@ -434,6 +436,7 @@ try {
           }
         }
       });
+      notifyDaemonWarm(r);
       out(`ruling ${id}: ${status}, ${outcome}`);
       break;
     }

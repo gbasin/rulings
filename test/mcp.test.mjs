@@ -394,3 +394,197 @@ test('MCP stdio flushes >100KB frames on immediate stdin close and rolls back fa
   assert.equal(leanErr.result.isError, true);
   assert.equal(git(repo, 'status', '--porcelain'), '', 'failed lean commit must leave working tree clean');
 });
+
+test('MCP semantic search keeps index and embedding store warm across calls', async (t) => {
+  const { repo } = makeFixtureRepo(t);
+  writeFileSync(join(repo, 'rulings', 'r-20260118-111111.md'), [
+    '---',
+    'status: in force',
+    '---',
+    '- format: record-v1',
+    '- date: 2026-01-18',
+    '- kind: typed',
+    '## Words',
+    '',
+    '> Always cache warm embeddings in RAM',
+    '',
+    '## The question',
+    '',
+    '> How should MCP handle embedding stores?',
+    '',
+  ].join('\n'));
+  writeFileSync(join(repo, 'rulings.config.json'), JSON.stringify({ approach: 'jev-hybrid' }) + '\n');
+  git(repo, 'add', '-A');
+  git(repo, 'commit', '-qm', 'seed semantic ruling');
+
+  const embedStub = join(repo, '.cache', 'embed-stub.mjs');
+  const jevStub = join(repo, '.cache', 'jev-stub.mjs');
+  mkdirSync(join(repo, '.cache'), { recursive: true });
+  writeFileSync(embedStub, `
+    import { appendFileSync } from 'node:fs';
+    export default async (texts, { role }) => {
+      if (process.env.MCP_EMBED_LOG) appendFileSync(process.env.MCP_EMBED_LOG, role + ':' + texts.length + '\\n');
+      return texts.map(() => new Float32Array([0.9, 0.2, 0.1, 0.4]));
+    };
+  `);
+  writeFileSync(jevStub, `
+    export default async (state, qs) => ({
+      usage: { input_tokens: 100 },
+      answers: Object.fromEntries(Object.keys(qs).map((k) => [k, { noul: 0.85 }])),
+    });
+  `);
+  const embedLog = join(repo, '.cache', 'embed.log');
+
+  const saved = {
+    RULINGS_EMBED_CALL: process.env.RULINGS_EMBED_CALL,
+    RULINGS_JEV_CALL: process.env.RULINGS_JEV_CALL,
+    RULINGS_SEARCH_CACHE: process.env.RULINGS_SEARCH_CACHE,
+    MCP_EMBED_LOG: process.env.MCP_EMBED_LOG,
+  };
+  process.env.RULINGS_EMBED_CALL = embedStub;
+  process.env.RULINGS_JEV_CALL = jevStub;
+  process.env.RULINGS_SEARCH_CACHE = '0';
+  process.env.MCP_EMBED_LOG = embedLog;
+  t.after(() => {
+    for (const [k, v] of Object.entries(saved)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  });
+
+  const server = createMcpServer({ repoRoot: repo });
+  t.after(() => server.shutdown());
+
+  const r1 = await server.handleMessage({
+    jsonrpc: '2.0', id: 1, method: 'tools/call',
+    params: { name: 'rulings_search', arguments: { query: 'warm embedding store' } },
+  });
+  assert.equal(r1.result.isError, undefined, r1.result.content[0].text);
+  const j1 = JSON.parse(r1.result.content[0].text);
+  assert.equal(j1.stage0.embedded, 1);
+  assert.equal(j1.stage0.reused, 0);
+  assert.equal(server.isIndexLoaded, true);
+
+  // Corrupt on-disk .bin to prove the second call reused the warm in-RAM store instead of reading disk.
+  const { cachePaths } = await import('../src/lib/embed.mjs');
+  const { binPath } = cachePaths(join(repo, '.cache'));
+  writeFileSync(binPath, Buffer.from('tampered-on-disk'));
+
+  const r2 = await server.handleMessage({
+    jsonrpc: '2.0', id: 2, method: 'tools/call',
+    params: { name: 'rulings_search', arguments: { query: 'second warm query' } },
+  });
+  assert.equal(r2.result.isError, undefined, r2.result.content[0].text);
+  const j2 = JSON.parse(r2.result.content[0].text);
+  assert.equal(j2.stage0.embedded, 0);
+  assert.equal(j2.stage0.reused, 1);
+});
+
+test('MCP stdio executes concurrent rulings_search requests in parallel while serializing writes', async (t) => {
+  const { repo } = makeFixtureRepo(t);
+  writeFileSync(join(repo, 'rulings', 'r-20260118-222222.md'), [
+    '---',
+    'status: in force',
+    '---',
+    '- format: record-v1',
+    '- date: 2026-01-18',
+    '- kind: typed',
+    '## Words',
+    '',
+    '> Parallel search ruling',
+    '',
+    '## The question',
+    '',
+    '> Parallel searches allowed?',
+    '',
+  ].join('\n'));
+  writeFileSync(join(repo, 'rulings.config.json'), JSON.stringify({ approach: 'jev-hybrid' }) + '\n');
+  git(repo, 'add', '-A');
+  git(repo, 'commit', '-qm', 'seed parallel');
+
+  mkdirSync(join(repo, '.cache'), { recursive: true });
+  const embedStub = join(repo, '.cache', 'embed-par.mjs');
+  const jevStub = join(repo, '.cache', 'jev-par.mjs');
+  writeFileSync(embedStub, 'export default async (texts) => texts.map(() => new Float32Array([0.8, 0.2, 0.1, 0.3]));');
+  writeFileSync(jevStub, `
+    export default async (state, qs) => {
+      await new Promise((r) => setTimeout(r, 120));
+      return {
+        usage: { input_tokens: 50 },
+        answers: Object.fromEntries(Object.keys(qs).map((k) => [k, { noul: 0.7 }])),
+      };
+    };
+  `);
+
+  const proc = spawn(process.execPath, [MCP_BIN, '--repo', repo], {
+    stdio: ['pipe', 'pipe', 'pipe'],
+    env: {
+      ...process.env,
+      RULINGS_ONE_TIME_GATE: 'off',
+      RULINGS_EMBED_CALL: embedStub,
+      RULINGS_JEV_CALL: jevStub,
+      RULINGS_SEARCH_CACHE: '0',
+    },
+  });
+  const pending = new Map();
+  let buf = '';
+  let stderr = '';
+  proc.stdout.setEncoding('utf8');
+  proc.stdout.on('data', (chunk) => {
+    buf += chunk;
+    let idx;
+    while ((idx = buf.indexOf('\n')) >= 0) {
+      const line = buf.slice(0, idx).trim();
+      buf = buf.slice(idx + 1);
+      if (!line) continue;
+      const msg = JSON.parse(line);
+      const res = pending.get(msg.id);
+      if (res) { pending.delete(msg.id); res(msg); }
+    }
+  });
+  proc.stderr.setEncoding('utf8');
+  proc.stderr.on('data', (d) => { stderr += d; });
+  const req = (id, method, params) => new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`timeout ${id}; stderr=${stderr}`)), 15000);
+    pending.set(id, (msg) => { clearTimeout(timer); resolve(msg); });
+    proc.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
+  });
+
+  t.after(() => new Promise((resolve) => { proc.once('close', resolve); proc.stdin.end(); }));
+
+  // Warm first call so stub module loading doesn't skew concurrency timing.
+  const warm = await req(1, 'tools/call', { name: 'rulings_search', arguments: { query: 'warm up' } });
+  assert.equal(warm.result.isError, undefined, warm.result.content[0].text);
+
+  // 3 concurrent calls each doing 2x 120ms = 240ms work.
+  // Serialized would take >= 720ms; parallel should finish well under 600ms.
+  const t0 = Date.now();
+  const [a, b, c] = await Promise.all([
+    req(2, 'tools/call', { name: 'rulings_search', arguments: { query: 'parallel query A' } }),
+    req(3, 'tools/call', { name: 'rulings_search', arguments: { query: 'parallel query B' } }),
+    req(4, 'tools/call', { name: 'rulings_search', arguments: { query: 'parallel query C' } }),
+  ]);
+  const elapsed = Date.now() - t0;
+  for (const r of [a, b, c]) assert.equal(r.result.isError, undefined, r.result.content[0].text);
+  assert.ok(elapsed < 600, `expected 3 parallel searches in <600ms (serialized >=720ms), took ${elapsed}ms`);
+
+  // Concurrent writes remain serialized and both land cleanly.
+  const [w1, w2] = await Promise.all([
+    req(5, 'tools/call', {
+      name: 'rulings_record',
+      arguments: {
+        date: '2026-01-19', session: 's-par', message: 'm-1', kind: 'typed',
+        words: 'First concurrent ruling', question: 'First question?', no_push: true,
+      },
+    }),
+    req(6, 'tools/call', {
+      name: 'rulings_record',
+      arguments: {
+        date: '2026-01-19', session: 's-par', message: 'm-2', kind: 'typed',
+        words: 'Second concurrent ruling', question: 'Second question?', no_push: true,
+      },
+    }),
+  ]);
+  assert.equal(w1.result.isError, undefined, w1.result.content[0].text);
+  assert.equal(w2.result.isError, undefined, w2.result.content[0].text);
+});

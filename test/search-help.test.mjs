@@ -14,6 +14,11 @@ function mockedCli(t, repoSource, searchSource) {
   writeFileSync(join(dir, 'src/lib/rulings.mjs'), repoSource);
   writeFileSync(join(dir, 'src/lib/record.mjs'), '');
   writeFileSync(join(dir, 'src/lib/search.mjs'), searchSource);
+  writeFileSync(join(dir, 'src/lib/search-daemon.mjs'), `
+    import { deepSearch } from './search.mjs';
+    export function notifyDaemonWarm() {}
+    export function searchViaDaemonOrLocal(repo, query, opts) { return deepSearch(repo, query, opts); }
+  `);
   const [maj, min] = process.versions.node.split('.').map(Number);
   const permFlag = (maj > 22 || (maj === 22 && min >= 13)) ? '--permission' : '--experimental-permission';
   return (...args) => spawnSync(process.execPath, [permFlag, '--no-warnings', '--allow-fs-read=' + dir, join(dir, 'bin/rulings.mjs'), ...args], {

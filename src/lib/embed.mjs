@@ -387,8 +387,29 @@ function loadRawCache(metaPath, binPath, expectedModel, expectedDtype, expectedT
   }
 }
 
+const embedTextCacheByMode = new Map();
+
+function cachedEmbedEntry(doc, textMode, textFn) {
+  if (!textFn && doc && typeof doc === 'object') {
+    let modeCache = embedTextCacheByMode.get(textMode);
+    if (!modeCache) {
+      modeCache = new WeakMap();
+      embedTextCacheByMode.set(textMode, modeCache);
+    }
+    let entry = modeCache.get(doc);
+    if (entry) return entry;
+    const text = formatEmbedText(doc, textMode);
+    entry = { text, hash: sha256(text) };
+    modeCache.set(doc, entry);
+    return entry;
+  }
+  const text = textFn ? textFn(doc) : formatEmbedText(doc, textMode);
+  return { text, hash: sha256(text) };
+}
+
 // Synchronize an incremental on-disk embedding store for `docs`.
 // Each doc must have `{ id }` or `{ name }`; text is built via `textFn(doc)` or `formatEmbedText(doc, textMode)`.
+// Passing `existingStore` (a previously returned store object) skips reading & hashing the .bin cache from disk.
 export async function syncEmbeddings(docs, {
   cacheDir = null,
   model = resolveEmbedModel(),
@@ -397,22 +418,40 @@ export async function syncEmbeddings(docs, {
   textFn = null,
   batchSize = 8,
   embedder = null,
+  existingStore = null,
 } = {}) {
   const t0 = Date.now();
   const spec = modelSpec(model, { dtype });
   const getId = (d) => d.id ?? d.name;
-  const getText = textFn || ((d) => formatEmbedText(d, textMode));
 
   const wanted = docs.map((d) => {
     const id = getId(d);
-    const text = getText(d);
-    return { id, text, hash: sha256(text) };
+    const { text, hash } = cachedEmbedEntry(d, textMode, textFn);
+    return { id, text, hash };
   });
 
   let existing = null;
   let paths = null;
   if (cacheDir) {
     paths = cachePaths(cacheDir, { model, dtype: spec.dtype, textMode });
+  }
+  if (
+    existingStore &&
+    existingStore.model === model &&
+    existingStore.dtype === spec.dtype &&
+    existingStore.textMode === textMode &&
+    Number.isInteger(existingStore.dims) &&
+    existingStore.dims > 0 &&
+    Array.isArray(existingStore.entries) &&
+    existingStore.vecs instanceof Float32Array &&
+    existingStore.vecs.length === existingStore.entries.length * existingStore.dims
+  ) {
+    existing = {
+      dims: existingStore.dims,
+      entries: existingStore.entries,
+      vecs: existingStore.vecs,
+    };
+  } else if (paths) {
     existing = loadRawCache(paths.metaPath, paths.binPath, model, spec.dtype, textMode);
   }
 
@@ -489,12 +528,33 @@ export async function syncEmbeddings(docs, {
     atomicWriteBuffer(paths.metaPath, Buffer.from(JSON.stringify(meta)));
   }
 
+  if (
+    existing &&
+    toEmbedIdx.length === 0 &&
+    existing.entries.length === entries.length &&
+    existing.entries.every((e, i) => e.id === entries[i].id && e.hash === entries[i].hash) &&
+    existingStore &&
+    existing.vecs === existingStore.vecs
+  ) {
+    return {
+      ...existingStore,
+      stats: {
+        total: wanted.length,
+        embedded: 0,
+        reused: wanted.length,
+        wroteCache: false,
+        ms: Date.now() - t0,
+      },
+    };
+  }
+
   return {
     model,
     dtype: spec.dtype,
     textMode,
     dims,
     ids,
+    entries,
     vecs,
     stats: {
       total: wanted.length,
@@ -626,9 +686,10 @@ export async function stage0Retrieve(docs, query, bm25Ranked, {
   reserveBm25 = 20,
   embedder = null,
   store = null,
+  existingStore = null,
 } = {}) {
   const t0 = Date.now();
-  const activeStore = store || await syncEmbeddings(docs, { cacheDir, model, dtype, textMode, embedder });
+  const activeStore = store || await syncEmbeddings(docs, { cacheDir, model, dtype, textMode, embedder, existingStore });
   const tSync = Date.now();
   const [qVec] = await embedTexts([query], { model, dtype, role: 'query', embedder });
   const tQuery = Date.now();
