@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.0](https://github.com/gbasin/rulings/compare/v0.4.0...v0.5.0) (2026-12-28)
+
+
+### Features
+
+* incremental index, O(1) spend cache, parallel MCP reads, and local search worker ([#22](https://github.com/gbasin/rulings/issues/22)) ([da0718b](https://github.com/gbasin/rulings/commit/da0718b9fe5b7431068180b583aa5552d37fdeb3))
+
 ## [0.4.0](https://github.com/gbasin/rulings/compare/v0.3.0...v0.4.0) (2026-12-25)
 
 
