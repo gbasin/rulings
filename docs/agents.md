@@ -32,4 +32,4 @@ approval_mode = "approve"
 
 `rulings mcp` starts the same server as `rulings-mcp`, for clients that run the package's default command.
 
-`rulings-mcp` communicates over stdio. It starts no background daemon and unloads the model after five idle minutes.
+`rulings-mcp` communicates over stdio. Semantic searches share an auto-starting local Unix-socket worker per repository (exits after 30 idle minutes; opt out with `RULINGS_SEARCH_DAEMON=0`). When running in-process without the worker, `rulings-mcp` unloads the model after five idle minutes.

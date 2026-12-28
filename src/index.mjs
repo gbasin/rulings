@@ -12,4 +12,5 @@ export * as partials from './lib/partials.mjs';
 export * as captureReview from './lib/capture-review.mjs';
 export * as captureRank from './lib/capture-rank.mjs';
 export * as searchCache from './lib/search-cache.mjs';
+export * as searchDaemon from './lib/search-daemon.mjs';
 export { createMcpServer, SERVER_INFO, TOOL_DEFINITIONS } from './lib/mcp-core.mjs';

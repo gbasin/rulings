@@ -4,10 +4,11 @@
 // and never filters by topic. Stage 2 (optional): one small-model pass reads the candidates and
 // picks and orders the relevant ones. Results are grouped by binding status, binding first.
 import { readFileSync, writeFileSync, existsSync, mkdirSync, statSync, readdirSync, renameSync } from 'node:fs';
-import { join, relative } from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { basename, join, relative } from 'node:path';
 import { tokens as baseTokens } from './relevance.mjs';
 import { loadConfig } from './config.mjs';
-import { allRecordFiles, parseRulingFile } from './record.mjs';
+import { aliasFiles, allRecordFiles, clearAliasCache, parseRulingFile } from './record.mjs';
 import { partialQuoteLines, readPartialSupersessions } from './partials.mjs';
 import {
   cacheKey,
@@ -42,73 +43,367 @@ export function groupOf(x) {
   return 'proposal';
 }
 
-const INDEX_VERSION = 6;
+const INDEX_VERSION = 8;
+const INCREMENTAL_MAX_CHANGES = 500;
 const W = { words: 2.0, question: 1.0, options: 0.6, statement: 1.4, excerpts: 2.0 };
 function correctionFiles(r) {
   const dir = join(r.root, 'corrections');
   if (!existsSync(dir)) return [];
   return readdirSync(dir, { withFileTypes: true }).filter((e) => e.isFile() && e.name.endsWith('.md')).map((e) => join(dir, e.name)).sort();
 }
-export function buildIndex(r, partials = readPartialSupersessions(r), { captureDate } = {}) {
-  const files = allRecordFiles(r);
-  const corrFiles = correctionFiles(r);
-  const partialsByReplacement = new Map();
+function groupPartialsByReplacement(partials) {
+  const map = new Map();
   for (const partial of partials.filter((item) => item.active)) {
-    const matches = partialsByReplacement.get(partial.replacement) || [];
+    const matches = map.get(partial.replacement) || [];
     matches.push(partial);
-    partialsByReplacement.set(partial.replacement, matches);
+    map.set(partial.replacement, matches);
   }
-  const docs = []; const post = new Map(); let totalLen = 0;
-  for (const p of files) {
-    const x = parseRulingFile(p);
-    const group = groupOf(x);
-    if (captureDate && (!['binding', 'conflict'].includes(group) || x.date > captureDate)) continue;
-    const linked = x.path === join(r.rulings, `${x.name}.md`) ? (partialsByReplacement.get(x.name) || []) : [];
-    const fields = { words: x.words, question: x.question, options: x.options.join('\n'), statement: x.statement, excerpts: linked.flatMap((part) => part.excerpts).join('\n') };
-    const tf = new Map(); let len = 0;
-    for (const [f, text] of Object.entries(fields)) for (const t of tokens(text)) { tf.set(t, (tf.get(t) || 0) + W[f]); len += W[f]; }
-    const d = docs.length;
-    docs.push({ name: x.name, path: relative(r.root, p), status: x.status, disposition: x.disposition, group, date: x.date, topic: x.topic, words: x.words, question: x.question, ...(captureDate ? { fullQuestion: x.fullQuestion } : {}), pickedOption: x.pickedOption, correctionSummary: x.correctionSummary, statement: x.statement, partials: linked, aliases: x.aliases, len });
-    totalLen += len;
-    for (const [t, w] of tf) { if (!post.has(t)) post.set(t, []); post.get(t).push([d, w]); }
-  }
-  return { version: INDEX_VERSION, built: new Date().toISOString(), n: docs.length, corrCount: corrFiles.length, partials, avg: totalLen / Math.max(1, docs.length), docs, post: Object.fromEntries(post) };
+  return map;
 }
-
-// Cached under .cache; rebuilt when any ruling, proposal, or correction file is newer than the cache.
-export function loadIndex(r) {
-  const p = join(r.cache, 'search-index.json');
-  const partials = readPartialSupersessions(r);
-  if (existsSync(p)) {
-    const t = statSync(p).mtimeMs;
-    const files = allRecordFiles(r);
-    const corrFiles = correctionFiles(r);
-    // Another process may be writing the file, or may have died while writing it. Rebuild then.
-    let cached = null;
-    try { cached = JSON.parse(readFileSync(p, 'utf8')); } catch {}
-    if (cached && cached.version === INDEX_VERSION && cached.n === files.length && cached.corrCount === corrFiles.length && JSON.stringify(cached.partials) === JSON.stringify(partials) && files.every((f) => statSync(f).mtimeMs <= t) && corrFiles.every((f) => statSync(f).mtimeMs <= t)) return cached;
+function indexDoc(r, p, partialsByReplacement, { captureDate } = {}) {
+  const x = parseRulingFile(p);
+  const group = groupOf(x);
+  if (captureDate && (!['binding', 'conflict'].includes(group) || x.date > captureDate)) return null;
+  const linked = x.path === join(r.rulings, `${x.name}.md`) ? (partialsByReplacement.get(x.name) || []) : [];
+  const fields = { words: x.words, question: x.question, options: x.options.join('\n'), statement: x.statement, excerpts: linked.flatMap((part) => part.excerpts).join('\n') };
+  const tf = new Map(); let len = 0;
+  for (const [f, text] of Object.entries(fields)) for (const t of tokens(text)) { tf.set(t, (tf.get(t) || 0) + W[f]); len += W[f]; }
+  const doc = { name: x.name, path: relative(r.root, p), status: x.status, disposition: x.disposition, group, date: x.date, topic: x.topic, words: x.words, question: x.question, ...(captureDate ? { fullQuestion: x.fullQuestion } : {}), pickedOption: x.pickedOption, correctionSummary: x.correctionSummary, statement: x.statement, partials: linked, aliases: x.aliases, len };
+  return { doc, tf };
+}
+function statMeta(absPaths, keyFn) {
+  const meta = {};
+  for (const p of absPaths) {
+    const st = statSync(p);
+    meta[keyFn(p)] = [st.mtimeMs, st.size];
   }
-  const idx = buildIndex(r, partials);
+  return meta;
+}
+function sameStat(a, b) {
+  return Array.isArray(a) && Array.isArray(b) && a[0] === b[0] && a[1] === b[1];
+}
+function sameMetaMap(a, b) {
+  if (!a || !b) return false;
+  const aKeys = Object.keys(a);
+  const bKeys = Object.keys(b);
+  if (aKeys.length !== bKeys.length) return false;
+  for (const k of aKeys) {
+    if (!Object.hasOwn(b, k) || !sameStat(a[k], b[k])) return false;
+  }
+  return true;
+}
+function saveIndexAtomically(r, idx) {
+  const p = join(r.cache, 'search-index.json');
   mkdirSync(r.cache, { recursive: true });
   // Write to a temporary file, then rename, so a concurrent reader never sees part of the file.
   const tmp = `${p}.${process.pid}.${Math.random().toString(16).slice(2, 10)}.tmp`;
   writeFileSync(tmp, JSON.stringify(idx), { flag: 'wx' });
   renameSync(tmp, p);
+}
+export function buildIndex(r, partials = readPartialSupersessions(r), { captureDate } = {}) {
+  const files = allRecordFiles(r);
+  const corrFiles = correctionFiles(r);
+  const aFiles = aliasFiles(r);
+  // Stat BEFORE parsing so an edit racing with buildIndex cannot stamp new (mtime, size) onto stale content.
+  const fileMeta = captureDate ? undefined : statMeta(files, (p) => relative(r.root, p));
+  const corrMeta = captureDate ? undefined : statMeta(corrFiles, (p) => basename(p, '.md'));
+  const aliasMeta = captureDate ? undefined : statMeta(aFiles, (p) => relative(r.root, p));
+  const partialsByReplacement = groupPartialsByReplacement(partials);
+  const docs = []; const post = new Map(); let totalLen = 0;
+  for (const p of files) {
+    const entry = indexDoc(r, p, partialsByReplacement, { captureDate });
+    if (!entry) continue;
+    const d = docs.length;
+    docs.push(entry.doc);
+    totalLen += entry.doc.len;
+    for (const [t, w] of entry.tf) { if (!post.has(t)) post.set(t, []); post.get(t).push([d, w]); }
+  }
+  const postObj = Object.create(null);
+  for (const [t, pl] of post) postObj[t] = pl;
+  return {
+    version: INDEX_VERSION,
+    built: new Date().toISOString(),
+    n: docs.length,
+    corrCount: corrFiles.length,
+    partials,
+    avg: totalLen / Math.max(1, docs.length),
+    docs,
+    post: postObj,
+    ...(captureDate ? {} : { fileMeta, corrMeta, aliasMeta }),
+  };
+}
+
+// Cached under .cache; incrementally refreshes only added, modified, or removed records.
+export function loadIndex(r, { current = null } = {}) {
+  const p = join(r.cache, 'search-index.json');
+  const partials = readPartialSupersessions(r);
+  const files = allRecordFiles(r);
+  const corrFiles = correctionFiles(r);
+  const aFiles = aliasFiles(r);
+  let base = current && current.version === INDEX_VERSION && current.fileMeta && current.corrMeta && current.aliasMeta ? current : null;
+  if (!base && existsSync(p)) {
+    // Another process may be writing the file, or may have died while writing it. Rebuild then.
+    try {
+      const parsed = JSON.parse(readFileSync(p, 'utf8'));
+      if (parsed && parsed.version === INDEX_VERSION && parsed.fileMeta && parsed.corrMeta && parsed.aliasMeta && Array.isArray(parsed.docs) && parsed.post && typeof parsed.post === 'object') {
+        base = parsed;
+      }
+    } catch {}
+  }
+
+  const aliasMeta = statMeta(aFiles, (f) => relative(r.root, f));
+  if (base && !sameMetaMap(base.aliasMeta, aliasMeta)) {
+    clearAliasCache(r.root);
+    base = null;
+  }
+
+  if (base) {
+    const fileMeta = statMeta(files, (f) => relative(r.root, f));
+    const corrMeta = statMeta(corrFiles, (f) => basename(f, '.md'));
+    const partialsChanged = JSON.stringify(base.partials) !== JSON.stringify(partials);
+    const changedCorrNames = new Set();
+    for (const [name, st] of Object.entries(corrMeta)) {
+      if (!Object.hasOwn(base.corrMeta, name) || !sameStat(base.corrMeta[name], st)) changedCorrNames.add(name);
+    }
+    for (const name of Object.keys(base.corrMeta)) {
+      if (!Object.hasOwn(corrMeta, name)) changedCorrNames.add(name);
+    }
+    const changedPartialsNames = new Set();
+    if (partialsChanged) {
+      const oldMap = groupPartialsByReplacement(Array.isArray(base.partials) ? base.partials : []);
+      const newMap = groupPartialsByReplacement(partials);
+      for (const name of new Set([...oldMap.keys(), ...newMap.keys()])) {
+        if (JSON.stringify(oldMap.get(name) || []) !== JSON.stringify(newMap.get(name) || [])) {
+          changedPartialsNames.add(name);
+        }
+      }
+    }
+
+    const removedRelPaths = [];
+    for (const rel of Object.keys(base.fileMeta)) {
+      if (!Object.hasOwn(fileMeta, rel)) removedRelPaths.push(rel);
+    }
+    const changedRelPaths = [];
+    const relToAbs = new Map();
+    for (const abs of files) {
+      const rel = relative(r.root, abs);
+      relToAbs.set(rel, abs);
+      const stem = basename(abs, '.md');
+      if (
+        !Object.hasOwn(base.fileMeta, rel) ||
+        !sameStat(base.fileMeta[rel], fileMeta[rel]) ||
+        changedCorrNames.has(stem) ||
+        (changedPartialsNames.has(stem) && abs === join(r.rulings, `${stem}.md`))
+      ) {
+        changedRelPaths.push(rel);
+      }
+    }
+
+    if (removedRelPaths.length === 0 && changedRelPaths.length === 0 && !partialsChanged) {
+      return base;
+    }
+
+    if (removedRelPaths.length + changedRelPaths.length <= INCREMENTAL_MAX_CHANGES) {
+      const partialsByReplacement = groupPartialsByReplacement(partials);
+      const pathToOldIdx = new Map();
+      for (let i = 0; i < base.docs.length; i++) pathToOldIdx.set(base.docs[i].path, i);
+      const removedSet = new Set(removedRelPaths);
+      const modifiedOldIdx = new Set();
+      for (const rel of removedRelPaths) {
+        const oldIdx = pathToOldIdx.get(rel);
+        if (oldIdx !== undefined) modifiedOldIdx.add(oldIdx);
+      }
+      const parsedByRel = new Map();
+      const parsedChanged = [];
+      for (const rel of changedRelPaths) {
+        const oldIdx = pathToOldIdx.get(rel);
+        if (oldIdx !== undefined) modifiedOldIdx.add(oldIdx);
+        const entry = indexDoc(r, relToAbs.get(rel), partialsByReplacement);
+        if (entry) {
+          parsedByRel.set(rel, entry);
+          parsedChanged.push(entry);
+        }
+      }
+
+      const lastExistingPath = base.docs.length > 0 ? base.docs[base.docs.length - 1].path : '';
+      const strictlyAppended =
+        removedSet.size === 0 &&
+        modifiedOldIdx.size === 0 &&
+        changedRelPaths.every((rel) => rel > lastExistingPath);
+
+      let docs;
+      let post;
+      let totalLen = 0;
+      if (strictlyAppended) {
+        // Pure append fast path: copy-on-write only touched posting arrays, preserving sorted path order.
+        docs = [...base.docs];
+        post = Object.assign(Object.create(null), base.post);
+        const clonedTerms = new Set();
+        for (const doc of docs) totalLen += doc.len;
+        for (const entry of parsedChanged) {
+          const d = docs.length;
+          docs.push(entry.doc);
+          totalLen += entry.doc.len;
+          for (const [t, w] of entry.tf) {
+            if (!Object.hasOwn(post, t)) {
+              post[t] = [[d, w]];
+              clonedTerms.add(t);
+            } else {
+              if (!clonedTerms.has(t)) {
+                post[t] = post[t].slice();
+                clonedTerms.add(t);
+              }
+              post[t].push([d, w]);
+            }
+          }
+        }
+      } else {
+        // Edit/delete/out-of-order insert path: preserve exact sorted `files` order so duplicate-alias precedence matches buildIndex.
+        docs = [];
+        const indexMap = new Int32Array(base.docs.length).fill(-1);
+        const insertedEntries = [];
+        for (const abs of files) {
+          const rel = relative(r.root, abs);
+          if (parsedByRel.has(rel)) {
+            const entry = parsedByRel.get(rel);
+            const d = docs.length;
+            docs.push(entry.doc);
+            totalLen += entry.doc.len;
+            insertedEntries.push([d, entry]);
+          } else {
+            const oldIdx = pathToOldIdx.get(rel);
+            if (oldIdx !== undefined && !modifiedOldIdx.has(oldIdx)) {
+              const d = docs.length;
+              indexMap[oldIdx] = d;
+              docs.push(base.docs[oldIdx]);
+              totalLen += base.docs[oldIdx].len;
+            }
+          }
+        }
+        post = Object.create(null);
+        for (const [term, pl] of Object.entries(base.post)) {
+          const nextPl = [];
+          for (let i = 0; i < pl.length; i++) {
+            const pair = pl[i];
+            const mapped = indexMap[pair[0]];
+            if (mapped >= 0) nextPl.push([mapped, pair[1]]);
+          }
+          if (nextPl.length) post[term] = nextPl;
+        }
+        for (const [d, entry] of insertedEntries) {
+          for (const [t, w] of entry.tf) {
+            if (!Object.hasOwn(post, t)) post[t] = [];
+            post[t].push([d, w]);
+          }
+        }
+      }
+
+      const updated = {
+        version: INDEX_VERSION,
+        built: new Date().toISOString(),
+        n: docs.length,
+        corrCount: corrFiles.length,
+        partials,
+        avg: totalLen / Math.max(1, docs.length),
+        docs,
+        post,
+        fileMeta,
+        corrMeta,
+        aliasMeta,
+      };
+      saveIndexAtomically(r, updated);
+      return updated;
+    }
+  }
+
+  const idx = buildIndex(r, partials);
+  saveIndexAtomically(r, idx);
   return idx;
+}
+
+// Fast O(1) repo freshness fingerprint shared by MCP server and local search worker.
+export function resolveGitDirs(root) {
+  try {
+    const gitDir = execFileSync('git', ['-C', root, 'rev-parse', '--absolute-git-dir'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+    const commonDir = execFileSync('git', ['-C', root, 'rev-parse', '--path-format=absolute', '--git-common-dir'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+    return { gitDir, commonDir };
+  } catch {
+    return null;
+  }
+}
+
+function readGitHeadSig(gitDirs) {
+  if (!gitDirs) return 'no-git';
+  const { gitDir, commonDir } = gitDirs;
+  try {
+    const headRaw = readFileSync(join(gitDir, 'HEAD'), 'utf8').trim();
+    let refSig = headRaw;
+    if (headRaw.startsWith('ref: ')) {
+      const refRel = headRaw.slice(5).trim();
+      const looseRef = join(commonDir, refRel);
+      if (existsSync(looseRef)) {
+        refSig = `${refRel}:${readFileSync(looseRef, 'utf8').trim()}`;
+      } else {
+        const packed = join(commonDir, 'packed-refs');
+        refSig = existsSync(packed) ? `${refRel}:packed:${statSync(packed).mtimeMs}` : `${refRel}:missing`;
+      }
+    }
+    const idxPath = join(gitDir, 'index');
+    const idxMtime = existsSync(idxPath) ? statSync(idxPath).mtimeMs : 0;
+    return `${refSig}@${idxMtime}`;
+  } catch {
+    return 'git-err';
+  }
+}
+
+function dirSig(dir, { statChildren = false } = {}) {
+  if (!existsSync(dir)) return '-';
+  try {
+    const st = statSync(dir);
+    if (!statChildren) return String(st.mtimeMs);
+    const entries = readdirSync(dir);
+    let maxMtime = st.mtimeMs;
+    for (const name of entries) {
+      try {
+        const m = statSync(join(dir, name)).mtimeMs;
+        if (m > maxMtime) maxMtime = m;
+      } catch {}
+    }
+    return `${st.mtimeMs}:${entries.length}:${maxMtime}`;
+  } catch {
+    return '!';
+  }
+}
+
+export function repoFingerprint(r, gitDirs) {
+  const headSig = readGitHeadSig(gitDirs);
+  const dirs = [
+    dirSig(r.rulings),
+    dirSig(r.proposals),
+    dirSig(join(r.proposals, 'leans')),
+    dirSig(join(r.proposals, 'unverified-quote')),
+    dirSig(join(r.root, 'corrections')),
+    dirSig(join(r.root, 'partial-supersessions'), { statChildren: true }),
+  ];
+  return `${headSig}::${dirs.join('|')}`;
 }
 
 export function bm25(idx, query, { k1 = 1.2, b = 0.75, limit = 60 } = {}) {
   const q = [...new Set(tokens(query))];
   const score = new Map();
   for (const t of q) {
-    const pl = idx.post[t]; if (!pl) continue;
+    const pl = Object.hasOwn(idx.post, t) ? idx.post[t] : null;
+    if (!Array.isArray(pl)) continue;
     const idf = Math.log(1 + (idx.n - pl.length + 0.5) / (pl.length + 0.5));
     for (const [d, f] of pl) {
       const len = idx.docs[d].len;
       score.set(d, (score.get(d) || 0) + idf * (f * (k1 + 1)) / (f + k1 * (1 - b + b * len / idx.avg)));
     }
   }
-  return [...score.entries()].sort((a, b2) => b2[1] - a[1]).slice(0, limit).map(([d, s]) => ({ ...idx.docs[d], score: Math.round(s * 100) / 100 }));
+  return [...score.entries()]
+    .sort((a, b2) => (b2[1] - a[1]) || idx.docs[a[0]].name.localeCompare(idx.docs[b2[0]].name))
+    .slice(0, limit)
+    .map(([d, s]) => ({ ...idx.docs[d], score: Math.round(s * 100) / 100 }));
 }
 
 // ---------- the small-model pass ----------
@@ -174,6 +469,11 @@ export async function deepSearch(r, query, opts = {}) {
     confirmPass: rawConfirmPass = (process.env.RULINGS_SEARCH_CONFIRM ?? process.env.LAW_SEARCH_CONFIRM) !== '0',
     confirmBatch = Number(process.env.RULINGS_SEARCH_CONFIRM_BATCH || process.env.LAW_SEARCH_CONFIRM_BATCH || 16),
     maxCandidates: rawMaxCandidates = null,
+    idx: preloadedIdx = null,
+    embedStoreRef = null,
+    noCache = undefined,
+    perRequest = undefined,
+    parallelPasses = undefined,
   } = opts;
   const isExplicit = explicitApproach ?? (opts.approach !== undefined || Boolean(process.env.RULINGS_SEARCH_APPROACH || process.env.LAW_SEARCH_APPROACH));
   let confirmPass = rawConfirmPass;
@@ -206,7 +506,7 @@ export async function deepSearch(r, query, opts = {}) {
   const requests = T.jevLedger.requests;
   const tokens = T.jevLedger.input_tokens;
   const t0 = Date.now(); const c0 = T.ledger.cost; const n0 = T.ledger.calls;
-  const idx = loadIndex(r);
+  const idx = preloadedIdx || loadIndex(r);
   const byName = new Map(idx.docs.map((d) => [d.name, d]));
 
   // Exact-ID fast path: resolve exact ruling IDs or aliases locally in ~5ms for $0.
@@ -301,7 +601,7 @@ export async function deepSearch(r, query, opts = {}) {
   ].join('|');
   const fingerprint = corpusFingerprint(idx);
   const qCacheKey = cacheKey({ fingerprint, query, approach, maxCandidates, extra: cacheExtra });
-  const cachedRaw = getCachedResult(r.cache, qCacheKey);
+  const cachedRaw = noCache ? null : getCachedResult(r.cache, qCacheKey, { force: noCache === false });
   const cachedHit = cachedRaw ? hydrateSearchResult(cachedRaw, byName) : null;
   if (cachedHit) {
     return { ...cachedHit, cached: true, calls: 0, cost: 0, ms: Date.now() - t0 };
@@ -327,6 +627,15 @@ export async function deepSearch(r, query, opts = {}) {
   let stage0Result = null;
   let llmCalls = 0;
   let llmCost = 0;
+  let jevUsage = { calls: 0, inputTokens: 0, cost: 0 };
+  let hasJevUsage = false;
+  const addJevUsage = (u) => {
+    if (!u) return;
+    hasJevUsage = true;
+    jevUsage.calls += u.calls || 0;
+    jevUsage.inputTokens += u.inputTokens || 0;
+    jevUsage.cost += u.cost || 0;
+  };
 
   if (hybrid) {
     const E = await import('./embed.mjs');
@@ -337,7 +646,9 @@ export async function deepSearch(r, query, opts = {}) {
       const s0 = await E.stage0Retrieve(eligible, query, bm25Eligible, {
         cacheDir: r.cache,
         limit: maxCandidates,
+        existingStore: embedStoreRef?.current || null,
       });
+      if (embedStoreRef && s0.store) embedStoreRef.current = s0.store;
       stage0Result = s0;
       ids = s0.pool.map((x) => x.id);
       candidates = eligible.length;
@@ -381,6 +692,7 @@ export async function deepSearch(r, query, opts = {}) {
     for (const res of results) {
       res.ids.forEach((x) => found.add(x));
       for (const s of res.scores || []) scoreMap.set(s.id, Math.max(scoreMap.get(s.id) ?? -1, s.p));
+      if (res.usage) addJevUsage(res.usage);
       if (res.failure?.failed) failures.push(res.failure);
     }
     ids = [...found];
@@ -423,9 +735,11 @@ export async function deepSearch(r, query, opts = {}) {
       llmCalls += result.calls || 0;
       llmCost += result.cost || 0;
     } else if (hybrid) {
-      result = await T.rankHybridCandidates(idx, query, rankDocs, ledgerPath, { heldDocs });
+      result = await T.rankHybridCandidates(idx, query, rankDocs, ledgerPath, { heldDocs, perRequest, parallelPasses });
+      addJevUsage(result.usage);
     } else {
       result = await T.rankCandidates(idx, query, rankDocs, ledgerPath);
+      addJevUsage(result.usage);
     }
     if (result.failure) failures.push(result.failure);
     else {
@@ -471,13 +785,13 @@ export async function deepSearch(r, query, opts = {}) {
       out.calls = llmCalls;
       out.cost = +llmCost.toFixed(6);
     } else {
-      out.calls = T.jevLedger.requests - requests;
-      out.cost = (T.jevLedger.input_tokens - tokens) * 0.042e-6;
+      out.calls = hasJevUsage ? jevUsage.calls : (T.jevLedger.requests - requests);
+      out.cost = hasJevUsage ? jevUsage.cost : ((T.jevLedger.input_tokens - tokens) * 0.042e-6);
     }
     if (stage0Info) out.stage0 = stage0Info;
   }
   if (failures.length) throw new T.SearchIncomplete(failures, out);
-  setCachedResult(r.cache, qCacheKey, compactSearchResult(out), { fingerprint });
+  if (!noCache) setCachedResult(r.cache, qCacheKey, compactSearchResult(out), { fingerprint, force: noCache === false });
   return out;
 }
 

@@ -1,11 +1,12 @@
 // Pure Node.js, zero-dependency MCP core (JSON-RPC 2.0 over stdio) for a rulings repository.
 // Decoupled from any organization-specific paths: pass `repoRoot` (or RULINGS_REPO / DECISIONS_REPO / cwd).
-import { existsSync, readFileSync, readdirSync, statSync, unlinkSync } from 'node:fs';
+import { existsSync, readFileSync, unlinkSync } from 'node:fs';
 import { basename, join, relative, sep } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import * as L from './rulings.mjs';
 import * as Rec from './record.mjs';
 import * as S from './search.mjs';
+import { notifyDaemonWarm, searchViaDaemonOrLocal } from './search-daemon.mjs';
 import { readPartialSupersessions } from './partials.mjs';
 import { captureReviewData } from './capture-review.mjs';
 import { audit } from './audit.mjs';
@@ -158,73 +159,6 @@ export const TOOL_DEFINITIONS = [
   },
 ];
 
-// Cheap repo freshness fingerprint: avoids statSync on thousands of ruling files or spawning git on every warm call.
-function resolveGitDirs(root) {
-  try {
-    const gitDir = execFileSync('git', ['-C', root, 'rev-parse', '--absolute-git-dir'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
-    const commonDir = execFileSync('git', ['-C', root, 'rev-parse', '--path-format=absolute', '--git-common-dir'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
-    return { gitDir, commonDir };
-  } catch {
-    return null;
-  }
-}
-
-function readGitHeadSig(gitDirs) {
-  if (!gitDirs) return 'no-git';
-  const { gitDir, commonDir } = gitDirs;
-  try {
-    const headRaw = readFileSync(join(gitDir, 'HEAD'), 'utf8').trim();
-    let refSig = headRaw;
-    if (headRaw.startsWith('ref: ')) {
-      const refRel = headRaw.slice(5).trim();
-      const looseRef = join(commonDir, refRel);
-      if (existsSync(looseRef)) {
-        refSig = `${refRel}:${readFileSync(looseRef, 'utf8').trim()}`;
-      } else {
-        const packed = join(commonDir, 'packed-refs');
-        refSig = existsSync(packed) ? `${refRel}:packed:${statSync(packed).mtimeMs}` : `${refRel}:missing`;
-      }
-    }
-    const idxPath = join(gitDir, 'index');
-    const idxMtime = existsSync(idxPath) ? statSync(idxPath).mtimeMs : 0;
-    return `${refSig}@${idxMtime}`;
-  } catch {
-    return 'git-err';
-  }
-}
-
-function dirSig(dir, { statChildren = false } = {}) {
-  if (!existsSync(dir)) return '-';
-  try {
-    const st = statSync(dir);
-    if (!statChildren) return String(st.mtimeMs);
-    const entries = readdirSync(dir);
-    let maxMtime = st.mtimeMs;
-    for (const name of entries) {
-      try {
-        const m = statSync(join(dir, name)).mtimeMs;
-        if (m > maxMtime) maxMtime = m;
-      } catch {}
-    }
-    return `${st.mtimeMs}:${entries.length}:${maxMtime}`;
-  } catch {
-    return '!';
-  }
-}
-
-function repoFingerprint(r, gitDirs) {
-  const headSig = readGitHeadSig(gitDirs);
-  const dirs = [
-    dirSig(r.rulings),
-    dirSig(r.proposals),
-    dirSig(join(r.proposals, 'leans')),
-    dirSig(join(r.proposals, 'unverified-quote')),
-    dirSig(join(r.root, 'corrections')),
-    dirSig(join(r.root, 'partial-supersessions'), { statChildren: true }),
-  ];
-  return `${headSig}::${dirs.join('|')}`;
-}
-
 const DEFAULT_IDLE_UNLOAD_MS = 5 * 60 * 1000;
 
 function parseIdleUnloadMs(val) {
@@ -243,9 +177,11 @@ export function createMcpServer({
 } = {}) {
   const idleUnloadMs = rawIdleUnloadMs !== undefined ? rawIdleUnloadMs : parseIdleUnloadMs(process.env.RULINGS_MCP_IDLE_UNLOAD_MS);
   const r = L.repo(repoRoot);
-  const gitDirs = resolveGitDirs(r.root);
+  const gitDirs = S.resolveGitDirs(r.root);
   let cachedIndex = null;
+  let staleIndex = null;
   let cachedFingerprint = null;
+  const embedStoreRef = { current: null };
   let inFlightSearches = 0;
   let idleTimer = null;
   let closed = false;
@@ -288,18 +224,17 @@ export function createMcpServer({
   }
 
   function invalidateIndex() {
+    if (cachedIndex) staleIndex = cachedIndex;
     cachedIndex = null;
     cachedFingerprint = null;
   }
 
-  // Lazy-loaded warm in-RAM search index; refreshes only when HEAD / git index / dir signatures change.
+  // Lazy-loaded warm in-RAM search index; stats files on every call so in-place edits and nested dirs are never missed,
+  // while avoiding JSON reloads and file reparses on unchanged records.
   function getWarmIndex() {
-    const fp = repoFingerprint(r, gitDirs);
-    if (cachedIndex && cachedFingerprint === fp && !fp.startsWith('no-git::')) {
-      return cachedIndex;
-    }
-    cachedIndex = S.loadIndex(r);
-    cachedFingerprint = fp;
+    cachedIndex = S.loadIndex(r, { current: cachedIndex || staleIndex });
+    staleIndex = null;
+    cachedFingerprint = null;
     return cachedIndex;
   }
 
@@ -349,7 +284,12 @@ export function createMcpServer({
       const explicitApproach = Boolean(args?.approach) || Boolean(process.env.RULINGS_SEARCH_APPROACH || process.env.LAW_SEARCH_APPROACH);
       const approach = args?.approach ? String(args.approach) : S.defaultApproach(r);
       try {
-        const res = await S.deepSearch(r, query, { approach, explicitApproach });
+        const res = await searchViaDaemonOrLocal(r, query, {
+          approach,
+          explicitApproach,
+          getWarmIndex,
+          embedStoreRef,
+        });
         const payload = {
           query: res.query,
           approach: res.approach,
@@ -505,6 +445,7 @@ export function createMcpServer({
     });
 
     invalidateIndex();
+    notifyDaemonWarm(r);
 
     let reviewData = null;
     try {
@@ -577,6 +518,7 @@ export function createMcpServer({
     });
 
     invalidateIndex();
+    notifyDaemonWarm(r);
     return {
       text: JSON.stringify({
         id,
@@ -616,6 +558,7 @@ export function createMcpServer({
     });
 
     invalidateIndex();
+    notifyDaemonWarm(r);
     return {
       text: JSON.stringify({ id, status, outcome }, null, 2),
     };

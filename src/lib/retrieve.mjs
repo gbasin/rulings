@@ -11,7 +11,7 @@
 // (RULINGS_SEARCH_CONCURRENCY / LAW_SEARCH_CONCURRENCY, default 8).
 import { partialQuoteLines } from './partials.mjs';
 import { spawn } from 'node:child_process';
-import { mkdirSync, appendFileSync, readFileSync, existsSync, openSync, writeSync, closeSync, renameSync, unlinkSync, writeFileSync, statSync } from 'node:fs';
+import { mkdirSync, appendFileSync, readFileSync, existsSync, openSync, readSync, writeSync, closeSync, renameSync, unlinkSync, writeFileSync, statSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 import { randomBytes } from 'node:crypto';
@@ -34,10 +34,9 @@ export function resolveLedgerPath(override = null) {
   if (env === 'off' || env === '0') return null;
   return env || override || defaultLedgerPath || null;
 }
-function appendLedger(entry, ledgerPath = resolveLedgerPath()) {
-  if (!ledgerPath) return;
-  mkdirSync(dirname(ledgerPath), { recursive: true });
-  appendFileSync(ledgerPath, JSON.stringify(entry) + '\n');
+async function appendLedgerAsync(entry, ledgerPath = resolveLedgerPath()) {
+  if (!ledgerPath || !entry) return;
+  await withBudgetLockAsync(ledgerPath, () => appendEntriesAndUpdateSummary(ledgerPath, [entry]));
 }
 
 const syncSleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
@@ -50,34 +49,116 @@ function isPidAlive(pid) {
   catch (e) { return e.code === 'EPERM'; }
 }
 
+function dailySummaryPath(ledgerPath) {
+  return `${ledgerPath}.daily.json`;
+}
+
+function readDailySummary(ledgerPath, dayUtc) {
+  const sp = dailySummaryPath(ledgerPath);
+  if (!existsSync(sp)) return null;
+  try {
+    const s = JSON.parse(readFileSync(sp, 'utf8'));
+    if (
+      s &&
+      s.version === 1 &&
+      s.day === dayUtc &&
+      Number.isFinite(s.totalUsd) &&
+      s.totalUsd >= 0 &&
+      Number.isInteger(s.size) &&
+      s.size >= 0 &&
+      Number.isFinite(s.mtimeMs)
+    ) {
+      return s;
+    }
+  } catch {}
+  return null;
+}
+
+function writeDailySummary(ledgerPath, dayUtc, totalUsd, size, mtimeMs) {
+  try {
+    const sp = dailySummaryPath(ledgerPath);
+    const tmp = `${sp}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
+    writeFileSync(tmp, JSON.stringify({ version: 1, day: dayUtc, totalUsd, size, mtimeMs }), { flag: 'wx' });
+    renameSync(tmp, sp);
+  } catch {}
+}
+
+function sumJsonlChunk(text, dayUtc) {
+  let total = 0;
+  for (const line of text.split('\n')) {
+    if (!line.trim()) continue;
+    try {
+      const row = JSON.parse(line);
+      if (String(row.at || '').startsWith(dayUtc)) total += Number(row.cost || 0);
+    } catch {}
+  }
+  return total;
+}
+
+function tryAcquireLock(lock) {
+  try {
+    const fd = openSync(lock, 'wx');
+    writeSync(fd, `${process.pid}\n${Date.now()}\n`);
+    closeSync(fd);
+    return true;
+  } catch (e) {
+    if (e.code !== 'EEXIST') throw e;
+    try {
+      const raw = readFileSync(lock, 'utf8').trim().split('\n');
+      const pid = Number(raw[0]);
+      const at = Number(raw[1]) || statSync(lock).mtimeMs;
+      if ((pid && !isPidAlive(pid)) || (Date.now() - at > LOCK_STALE_MS)) {
+        try { unlinkSync(lock); } catch {}
+        return false;
+      }
+    } catch {}
+    return false;
+  }
+}
+
 function withBudgetLock(ledgerPath, fn, { waitMs = 15000 } = {}) {
   if (!ledgerPath) return fn();
   mkdirSync(dirname(ledgerPath), { recursive: true });
   const lock = `${ledgerPath}.lock`;
   const t0 = Date.now();
-  for (;;) {
-    try {
-      const fd = openSync(lock, 'wx');
-      writeSync(fd, `${process.pid}\n${Date.now()}\n`);
-      closeSync(fd);
-      break;
-    } catch (e) {
-      if (e.code !== 'EEXIST') throw e;
-      try {
-        const raw = readFileSync(lock, 'utf8').trim().split('\n');
-        const pid = Number(raw[0]);
-        const at = Number(raw[1]) || statSync(lock).mtimeMs;
-        if ((pid && !isPidAlive(pid)) || (Date.now() - at > LOCK_STALE_MS)) {
-          try { unlinkSync(lock); } catch {}
-          continue;
-        }
-      } catch {}
-      if (Date.now() - t0 > waitMs) throw new Error(`budget lock timeout on ${lock}`);
-      syncSleep(20 + Math.floor(Math.random() * 40));
-    }
+  while (!tryAcquireLock(lock)) {
+    if (Date.now() - t0 > waitMs) throw new Error(`budget lock timeout on ${lock}`);
+    syncSleep(20 + Math.floor(Math.random() * 40));
   }
   try { return fn(); }
   finally { try { unlinkSync(lock); } catch {} }
+}
+
+async function withBudgetLockAsync(ledgerPath, fn, { waitMs = 15000 } = {}) {
+  if (!ledgerPath) return fn();
+  mkdirSync(dirname(ledgerPath), { recursive: true });
+  const lock = `${ledgerPath}.lock`;
+  const t0 = Date.now();
+  while (!tryAcquireLock(lock)) {
+    if (Date.now() - t0 > waitMs) throw new Error(`budget lock timeout on ${lock}`);
+    await new Promise((r) => setTimeout(r, 15 + Math.floor(Math.random() * 35)));
+  }
+  // fn must be synchronous so no microtask yield occurs while the lock file is held.
+  try { return fn(); }
+  finally { try { unlinkSync(lock); } catch {} }
+}
+
+function appendEntriesAndUpdateSummary(ledgerPath, entries) {
+  const list = (Array.isArray(entries) ? entries : entries ? [entries] : []).filter(Boolean);
+  if (!list.length) return;
+  mkdirSync(dirname(ledgerPath), { recursive: true });
+  const todayUtc = new Date().toISOString().slice(0, 10);
+  const existingTotal = existsSync(ledgerPath) ? dailySpend(ledgerPath, todayUtc) : 0;
+  const payload = list.map((e) => JSON.stringify(e)).join('\n') + '\n';
+  appendFileSync(ledgerPath, payload);
+  let delta = 0;
+  for (const e of list) {
+    if (String(e.at || '').startsWith(todayUtc)) delta += Number(e.cost || 0);
+  }
+  try {
+    const st = statSync(ledgerPath);
+    writeDailySummary(ledgerPath, todayUtc, existingTotal + delta, st.size, st.mtimeMs);
+  } catch {}
 }
 
 function reservationsPath(ledgerPath) {
@@ -142,13 +223,58 @@ function budgetExceededError(spent, inflight, cap, ledgerPath) {
 
 export function dailySpend(ledgerPath, dayUtc = new Date().toISOString().slice(0, 10)) {
   if (!ledgerPath || !existsSync(ledgerPath)) return 0;
-  let total = 0;
-  for (const line of readFileSync(ledgerPath, 'utf8').split('\n')) {
-    if (!line.trim()) continue;
-    try {
-      const row = JSON.parse(line);
-      if (String(row.at || '').startsWith(dayUtc)) total += Number(row.cost || 0);
-    } catch {}
+  const st = statSync(ledgerPath);
+  const summary = readDailySummary(ledgerPath, dayUtc);
+  if (summary) {
+    if (st.size === summary.size && st.mtimeMs === summary.mtimeMs) {
+      return summary.totalUsd;
+    }
+    if (st.size > summary.size) {
+      const len = st.size - summary.size;
+      const buf = Buffer.allocUnsafe(len);
+      const fd = openSync(ledgerPath, 'r');
+      let bytesRead = 0;
+      try {
+        while (bytesRead < len) {
+          const n = readSync(fd, buf, bytesRead, len - bytesRead, summary.size + bytesRead);
+          if (n <= 0) break;
+          bytesRead += n;
+        }
+      } finally {
+        closeSync(fd);
+      }
+      const chunk = buf.subarray(0, bytesRead);
+      const lastNl = chunk.lastIndexOf(0x0a);
+      if (lastNl >= 0) {
+        const completeText = chunk.subarray(0, lastNl + 1).toString('utf8');
+        const tailText = lastNl + 1 < chunk.length ? chunk.subarray(lastNl + 1).toString('utf8') : '';
+        const completeTotal = summary.totalUsd + sumJsonlChunk(completeText, dayUtc);
+        const fullTotal = tailText ? completeTotal + sumJsonlChunk(tailText, dayUtc) : completeTotal;
+        if (lastNl + 1 === chunk.length && bytesRead === len) {
+          writeDailySummary(ledgerPath, dayUtc, completeTotal, st.size, st.mtimeMs);
+        } else {
+          writeDailySummary(ledgerPath, dayUtc, completeTotal, summary.size + lastNl + 1, st.mtimeMs);
+        }
+        return fullTotal;
+      }
+      // Incomplete trailing line only; don't advance summary.size past it.
+      const tailTotal = sumJsonlChunk(chunk.toString('utf8'), dayUtc);
+      return summary.totalUsd + tailTotal;
+    }
+  }
+  const text = readFileSync(ledgerPath, 'utf8');
+  const total = sumJsonlChunk(text, dayUtc);
+  const todayUtc = new Date().toISOString().slice(0, 10);
+  if (dayUtc === todayUtc) {
+    // Only index up to the last complete newline so a partial trailing write isn't skipped later.
+    const rawBuf = Buffer.from(text, 'utf8');
+    const lastNl = rawBuf.lastIndexOf(0x0a);
+    if (lastNl + 1 === rawBuf.length) {
+      writeDailySummary(ledgerPath, dayUtc, total, st.size, st.mtimeMs);
+    } else if (lastNl >= 0) {
+      const completeTotal = sumJsonlChunk(rawBuf.subarray(0, lastNl + 1).toString('utf8'), dayUtc);
+      writeDailySummary(ledgerPath, dayUtc, completeTotal, lastNl + 1, st.mtimeMs);
+    }
   }
   return total;
 }
@@ -168,6 +294,28 @@ export function checkBudget(ledgerPath = resolveLedgerPath()) {
   });
 }
 
+function reserveBudgetLocked(ledgerPath, est, cap, dayUtc) {
+  const spent = dailySpend(ledgerPath, dayUtc);
+  const active = readActiveReservations(ledgerPath);
+  const inflight = sumInflightForDay(active, dayUtc);
+  if (Number.isFinite(cap) && (spent + inflight >= cap || (est > 0 && spent + inflight + est > cap))) {
+    throw budgetExceededError(spent, inflight, cap, ledgerPath);
+  }
+  const id = `${process.pid}-${Date.now()}-${randomBytes(4).toString('hex')}`;
+  active.push({ id, pid: process.pid, day: dayUtc, usd: est, at: Date.now() });
+  writeReservations(ledgerPath, active);
+  return { id, ledgerPath, dayUtc, usd: est };
+}
+
+function settleBudgetLocked(ledgerPath, reservation, ledgerEntries) {
+  appendEntriesAndUpdateSummary(ledgerPath, ledgerEntries);
+  if (reservation?.id) {
+    const active = readActiveReservations(ledgerPath);
+    const next = active.filter((r) => r.id !== reservation.id);
+    writeReservations(ledgerPath, next);
+  }
+}
+
 // Atomically reserve estimated spend under the budget lock before launching a remote API request.
 // Prevents concurrent search processes from racing past the daily UTC spend cap.
 export function reserveBudget(estimatedUsd = 0, ledgerPath = resolveLedgerPath()) {
@@ -175,35 +323,27 @@ export function reserveBudget(estimatedUsd = 0, ledgerPath = resolveLedgerPath()
   if (!enforced || !ledgerPath) return null;
   const est = Math.max(0, Number(estimatedUsd) || 0);
   const dayUtc = new Date().toISOString().slice(0, 10);
-  return withBudgetLock(ledgerPath, () => {
-    const spent = dailySpend(ledgerPath, dayUtc);
-    const active = readActiveReservations(ledgerPath);
-    const inflight = sumInflightForDay(active, dayUtc);
-    if (Number.isFinite(cap) && (spent + inflight >= cap || (est > 0 && spent + inflight + est > cap))) {
-      throw budgetExceededError(spent, inflight, cap, ledgerPath);
-    }
-    const id = `${process.pid}-${Date.now()}-${randomBytes(4).toString('hex')}`;
-    active.push({ id, pid: process.pid, day: dayUtc, usd: est, at: Date.now() });
-    writeReservations(ledgerPath, active);
-    return { id, ledgerPath, dayUtc, usd: est };
-  });
+  return withBudgetLock(ledgerPath, () => reserveBudgetLocked(ledgerPath, est, cap, dayUtc));
+}
+
+export async function reserveBudgetAsync(estimatedUsd = 0, ledgerPath = resolveLedgerPath()) {
+  const { enforced, cap } = resolveCap();
+  if (!enforced || !ledgerPath) return null;
+  const est = Math.max(0, Number(estimatedUsd) || 0);
+  const dayUtc = new Date().toISOString().slice(0, 10);
+  return withBudgetLockAsync(ledgerPath, () => reserveBudgetLocked(ledgerPath, est, cap, dayUtc));
 }
 
 // Atomically settle a reservation and append the real spend entry under the same lock so
 // `spent + inflight` never drops transiently between releasing a reservation and writing the ledger.
 export function settleBudget(reservation, ledgerEntry = null, ledgerPath = reservation?.ledgerPath || resolveLedgerPath()) {
   if (!ledgerPath) return;
-  withBudgetLock(ledgerPath, () => {
-    if (ledgerEntry) {
-      mkdirSync(dirname(ledgerPath), { recursive: true });
-      appendFileSync(ledgerPath, JSON.stringify(ledgerEntry) + '\n');
-    }
-    if (reservation?.id) {
-      const active = readActiveReservations(ledgerPath);
-      const next = active.filter((r) => r.id !== reservation.id);
-      writeReservations(ledgerPath, next);
-    }
-  });
+  withBudgetLock(ledgerPath, () => settleBudgetLocked(ledgerPath, reservation, ledgerEntry));
+}
+
+export async function settleBudgetAsync(reservation, ledgerEntries = null, ledgerPath = reservation?.ledgerPath || resolveLedgerPath()) {
+  if (!ledgerPath) return;
+  await withBudgetLockAsync(ledgerPath, () => settleBudgetLocked(ledgerPath, reservation, ledgerEntries));
 }
 
 export function estimateJevCost(state, questions) {
@@ -230,7 +370,7 @@ async function modelCallOnce(prompt, { model = MODEL(), timeout = 180000 } = {})
   let settled = false;
   const t0 = Date.now();
   try {
-    reservation = reserveBudget(estModelUsd, ledgerPath);
+    reservation = await reserveBudgetAsync(estModelUsd, ledgerPath);
     let res;
     if (injected) res = await injected(prompt, { model });
     else res = await new Promise((resolve) => {
@@ -250,11 +390,11 @@ async function modelCallOnce(prompt, { model = MODEL(), timeout = 180000 } = {})
     });
     res.ms = Date.now() - t0;
     ledger.calls++; ledger.cost += res.cost || 0; ledger.ms += res.ms;
-    settleBudget(reservation, { at: new Date().toISOString(), model, cost: res.cost || 0, ms: res.ms, ok: !!res.parsed }, ledgerPath);
+    await settleBudgetAsync(reservation, { at: new Date().toISOString(), model, cost: res.cost || 0, ms: res.ms, ok: !!res.parsed }, ledgerPath);
     settled = true;
     return res;
   } finally {
-    if (reservation && !settled) settleBudget(reservation, null, ledgerPath);
+    if (reservation && !settled) await settleBudgetAsync(reservation, null, ledgerPath);
     release();
   }
 }
@@ -395,25 +535,32 @@ export function hasJevKey({ allowKeychain = false } = {}) {
 }
 export const jevLedger = { requests: 0, input_tokens: 0, ms: 0 };
 let jevInjected = null;
-export async function jevRequest(state, questions, { timeoutMs = 60_000, ledgerPath: optLedgerPath = undefined } = {}) {
+export async function jevRequest(state, questions, { timeoutMs = 60_000, ledgerPath: optLedgerPath = undefined, preReserved = false, onLedgerEntry = null } = {}) {
   // tests (and dry runs) name a module standing in for the API: RULINGS_JEV_CALL / LAW_JEV_CALL=<path>.mjs
   const jevCallPath = process.env.RULINGS_JEV_CALL || process.env.LAW_JEV_CALL;
   if (jevInjected === null) jevInjected = jevCallPath ? (await import(jevCallPath)).default : false;
   const ledgerPath = optLedgerPath === null ? null : resolveLedgerPath(optLedgerPath);
-  const estUsd = estimateJevCost(state, questions);
-  const reservation = reserveBudget(estUsd, ledgerPath);
+  const reservation = preReserved ? null : await reserveBudgetAsync(estimateJevCost(state, questions), ledgerPath);
   let settled = false;
+  const recordEntry = async (entry) => {
+    if (preReserved) {
+      if (onLedgerEntry) await onLedgerEntry(entry);
+      else await appendLedgerAsync(entry, ledgerPath);
+      return;
+    }
+    await settleBudgetAsync(reservation, entry, ledgerPath);
+    settled = true;
+  };
   const t0 = Date.now();
   try {
     if (jevInjected) {
       const j = await jevInjected(state, questions);
       const inTok = j?.usage?.input_tokens || 0;
       jevLedger.requests++; jevLedger.input_tokens += inTok; jevLedger.ms += Date.now() - t0;
-      settleBudget(reservation, { at: new Date().toISOString(), model: 'jev', status: 200, input_tokens: inTok, cost: inTok * 0.042e-6, ms: Date.now() - t0 }, ledgerPath);
-      settled = true;
+      await recordEntry({ at: new Date().toISOString(), model: 'jev', status: 200, input_tokens: inTok, cost: inTok * 0.042e-6, ms: Date.now() - t0 });
       return j;
     }
-    const apiKey = key();
+    let apiKey = key();
     for (let attempt = 0; ; attempt++) {
       let res;
       try { res = await fetch('https://api.typesafe.ai/v1/systemone', { method: 'POST', signal: AbortSignal.timeout(timeoutMs), headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ model: 'jev-latest', state, questions }) }); }
@@ -422,63 +569,111 @@ export async function jevRequest(state, questions, { timeoutMs = 60_000, ledgerP
       const j = await res.json().catch(() => null);
       const inTok = j?.usage?.input_tokens || 0;
       jevLedger.requests++; jevLedger.input_tokens += inTok; jevLedger.ms += Date.now() - t0;
+      const entry = { at: new Date().toISOString(), model: 'jev', status: res.status, input_tokens: inTok, cost: inTok * 0.042e-6, ms: Date.now() - t0 };
       if (!res.ok) {
-        appendLedger({ at: new Date().toISOString(), model: 'jev', status: res.status, input_tokens: inTok, cost: inTok * 0.042e-6, ms: Date.now() - t0 }, ledgerPath);
+        if (preReserved && onLedgerEntry) await onLedgerEntry(entry);
+        else await appendLedgerAsync(entry, ledgerPath);
+        if (res.status === 401) {
+          jevKey = null;
+          jevKeyChecked = false;
+          try { apiKey = key(); } catch {}
+        }
         if (attempt < 4) { await new Promise((r) => setTimeout(r, BACKOFF() * 2 ** attempt)); continue; }
         throw new Error(`jev: HTTP ${res.status}`);
       }
-      settleBudget(reservation, { at: new Date().toISOString(), model: 'jev', status: res.status, input_tokens: inTok, cost: inTok * 0.042e-6, ms: Date.now() - t0 }, ledgerPath);
-      settled = true;
+      await recordEntry(entry);
       return j;
     }
   } finally {
-    if (reservation && !settled) settleBudget(reservation, null, ledgerPath);
+    if (reservation && !settled) await settleBudgetAsync(reservation, null, ledgerPath);
   }
 }
 const JEV_Q = (d) => `This ruling bears on the subject described in the state (it decides the subject or part of it, decides it differently, narrows it, or settles a point the subject depends on): ${digest(d)}`;
 // Returns every binding ruling with its probability plus batch-level integrity metadata.
-export async function jevScoresChecked(idx, query, { perRequest = 250, docs = null, question = JEV_Q, state = `Subject someone is about to ask a decision-maker about: ${query}` } = {}) {
+export async function jevScoresChecked(idx, query, { perRequest = 250, docs = null, question = JEV_Q, state = `Subject someone is about to ask a decision-maker about: ${query}`, ledgerPath: optLedgerPath = undefined } = {}) {
   const pool = docs || bindingDocs(idx);
   const parts = chunks(pool, perRequest);
+  if (!parts.length) {
+    return { scores: [], failure: { pass: 'jev', total: 0, failed: 0, errors: [] }, usage: { calls: 0, inputTokens: 0, cost: 0 } };
+  }
+  const partQuestions = parts.map((p) => Object.fromEntries(p.map((d, i) => [`q${i}`, { type: 'noul', instructions: question(d) }])));
+  const ledgerPath = optLedgerPath === null ? null : resolveLedgerPath(optLedgerPath);
+  const totalEst = partQuestions.reduce((sum, qs) => sum + estimateJevCost(state, qs), 0);
+  let reservation = null;
+  try {
+    reservation = await reserveBudgetAsync(totalEst, ledgerPath);
+  } catch (error) {
+    const budgetHit = error?.code === 'BUDGET_EXCEEDED';
+    return {
+      scores: [],
+      failure: { pass: budgetHit ? 'budget' : 'jev', total: parts.length, failed: parts.length, errors: [String(error.message || error).slice(0, 200)] },
+      usage: { calls: 0, inputTokens: 0, cost: 0 },
+    };
+  }
+  let reqCount = 0;
+  let inputTokens = 0;
+  let costUsd = 0;
   const batchErrors = [];
   let failedBatches = 0;
   let budgetHit = false;
-  const out = await Promise.all(parts.map(async (p) => {
-    const qs = Object.fromEntries(p.map((d, i) => [`q${i}`, { type: 'noul', instructions: question(d) }]));
-    let j;
-    try { j = await jevRequest(state, qs); }
-    catch (error) {
+  const recordBatchEntry = async (entry) => {
+    reqCount++;
+    inputTokens += entry.input_tokens || 0;
+    costUsd += entry.cost || 0;
+    try {
+      await appendLedgerAsync(entry, ledgerPath);
+    } catch (error) {
       failedBatches++;
-      if (error?.code === 'BUDGET_EXCEEDED') budgetHit = true;
       batchErrors.push(String(error.message || error).slice(0, 200));
-      return [];
     }
-    const answers = j?.answers;
-    if (!answers || typeof answers !== 'object' || Array.isArray(answers)) {
-      failedBatches++;
-      batchErrors.push('jev reply missing answers object');
-      return [];
-    }
-    const rows = [];
-    let batchMissing = 0;
-    for (let i = 0; i < p.length; i++) {
-      const raw = answers[`q${i}`]?.noul;
-      const n = typeof raw === 'number' && Number.isFinite(raw) && raw >= 0 && raw <= 1 ? raw : NaN;
-      if (!Number.isFinite(n)) {
-        batchMissing++;
-        continue;
+  };
+  let out;
+  try {
+    out = await Promise.all(parts.map(async (p, partIdx) => {
+      const qs = partQuestions[partIdx];
+      let j;
+      try { j = await jevRequest(state, qs, { ledgerPath, preReserved: true, onLedgerEntry: recordBatchEntry }); }
+      catch (error) {
+        failedBatches++;
+        if (error?.code === 'BUDGET_EXCEEDED') budgetHit = true;
+        batchErrors.push(String(error.message || error).slice(0, 200));
+        return [];
       }
-      rows.push({ id: p[i].name, p: n });
-    }
-    if (batchMissing > 0) {
+      const answers = j?.answers;
+      if (!answers || typeof answers !== 'object' || Array.isArray(answers)) {
+        failedBatches++;
+        batchErrors.push('jev reply missing answers object');
+        return [];
+      }
+      const rows = [];
+      let batchMissing = 0;
+      for (let i = 0; i < p.length; i++) {
+        const raw = answers[`q${i}`]?.noul;
+        const n = typeof raw === 'number' && Number.isFinite(raw) && raw >= 0 && raw <= 1 ? raw : NaN;
+        if (!Number.isFinite(n)) {
+          batchMissing++;
+          continue;
+        }
+        rows.push({ id: p[i].name, p: n });
+      }
+      if (batchMissing > 0) {
+        failedBatches++;
+        batchErrors.push(`jev reply missing ${batchMissing} of ${p.length} scores`);
+      }
+      return rows;
+    }));
+  } finally {
+    try {
+      await settleBudgetAsync(reservation, null, ledgerPath);
+    } catch (error) {
       failedBatches++;
-      batchErrors.push(`jev reply missing ${batchMissing} of ${p.length} scores`);
+      batchErrors.push(String(error.message || error).slice(0, 200));
     }
-    return rows;
-  }));
+  }
   return {
     scores: out.flat(),
     failure: { pass: budgetHit ? 'budget' : 'jev', total: parts.length, failed: failedBatches, errors: [...new Set(batchErrors)].slice(0, 3) },
+    usage: { calls: reqCount, inputTokens, cost: costUsd },
   };
 }
 export async function jevScores(idx, query, opts = {}) {
@@ -494,7 +689,7 @@ export async function jevInverse(idx, query, docs) {
   }));
 }
 export async function jev(idx, query, { threshold = 0.5, band = null, batch = 25 } = {}) {
-  const { scores, failure: jevFailure } = await jevScoresChecked(idx, query);
+  const { scores, failure: jevFailure, usage } = await jevScoresChecked(idx, query);
   let ids = scores.filter((s) => s.p >= threshold).map((s) => s.id);
   let second = 0;
   let fanFailure = null;
@@ -510,26 +705,32 @@ export async function jev(idx, query, { threshold = 0.5, band = null, batch = 25
   const fail = jevFailure.failed
     ? jevFailure
     : (fanFailure || { pass: 'jev band check', total: 1, failed: 0, errors: [] });
-  return { ids, scores, calls: second, failure: fail };
+  return { ids, scores, calls: second, failure: fail, usage };
 }
 // Jev-first: every binding ruling Jev scores at or above the threshold, sorted highest-first for confirmation.
 export async function jevFlag(idx, query, { threshold = 0.3 } = {}) {
-  const { scores, failure } = await jevScoresChecked(idx, query);
+  const { scores, failure, usage } = await jevScoresChecked(idx, query);
   const kept = scores.filter((x) => x.p >= threshold).sort((a, b) => b.p - a.p);
-  return { ids: kept.map((x) => x.id), scores, calls: 0, failure };
+  return { ids: kept.map((x) => x.id), scores, calls: 0, failure, usage };
 }
 
 export async function rankCandidates(idx, query, docs, ledgerPath, { evidenceTopN = Number(process.env.RULINGS_EVIDENCE_TOP_N || 32) } = {}) {
+  const zeroUsage = () => ({ calls: 0, inputTokens: 0, cost: 0 });
+  const addUsage = (a, b) => ({
+    calls: (a?.calls || 0) + (b?.calls || 0),
+    inputTokens: (a?.inputTokens || 0) + (b?.inputTokens || 0),
+    cost: (a?.cost || 0) + (b?.cost || 0),
+  });
   const judge = async (pass, pool, prompt) => {
-    if (!pool.length) return { values: new Map() };
+    if (!pool.length) return { values: new Map(), usage: zeroUsage() };
     try { checkBudget(ledgerPath); }
-    catch (e) { return { failure: { pass: 'budget', failed: 1, total: 1, errors: [e.message] } }; }
-    const { scores, failure } = await jevScoresChecked(idx, query, {
+    catch (e) { return { failure: { pass: 'budget', failed: 1, total: 1, errors: [e.message] }, usage: zeroUsage() }; }
+    const { scores, failure, usage } = await jevScoresChecked(idx, query, {
       docs: pool, perRequest: 150, state: `Question being researched: ${query}`,
       question: (doc) => prompt + digest(doc),
     });
-    if (failure.failed) return { failure: { ...failure, pass: failure.pass === 'budget' ? 'budget' : pass } };
-    return { values: new Map(scores.map(({ id, p }) => [id, p])) };
+    if (failure.failed) return { failure: { ...failure, pass: failure.pass === 'budget' ? 'budget' : pass }, usage };
+    return { values: new Map(scores.map(({ id, p }) => [id, p])), usage };
   };
   const omission = await judge('omission', docs, 'Would omitting this ruling leave out a concrete answer, constraint, exception, or required step for this specific question? A shared topic alone is not enough. Ruling: ');
   if (omission.failure) return omission;
@@ -539,56 +740,102 @@ export async function rankCandidates(idx, query, docs, ledgerPath, { evidenceTop
   if (evidence.failure) return evidence;
   const combined = (doc) => omission.values.get(doc.name) + evidence.values.get(doc.name);
   top.sort((a, b) => combined(b) - combined(a));
-  return { ids: [...top, ...ranked.slice(top.length)].map((doc) => doc.name), evidence: evidence.values, omission: omission.values };
+  return { ids: [...top, ...ranked.slice(top.length)].map((doc) => doc.name), evidence: evidence.values, omission: omission.values, usage: addUsage(omission.usage, evidence.usage) };
 }
 
 // Hybrid Stage-1 + Stage-2 reranker over the Stage-0 candidate pool:
 //   Pass 1 (relevance): Jev relevance score over Stage-0 binding + held docs (same pool, 0 extra tokens)
 //   Pass 2 (evidence):  Jev strict evidence score over the top 150 binding docs by relevance (1 Jev call),
 //                       sorted by evidence descending with relevance as tie-breaker
+// When `parallelPasses` is true (RULINGS_JEV_PARALLEL=1), Pass 1 and Pass 2 run concurrently in 1 round-trip
+// and Pass 2 results are filtered back to the exact top-`evidenceTopN` by relevance for bit-identical output.
+function parsePositiveInt(val, fallback) {
+  if (val === undefined || val === null || val === false || val === true) return fallback;
+  const s = String(val).trim();
+  if (!s) return fallback;
+  const n = Number(s);
+  return Number.isInteger(n) && n >= 1 ? n : fallback;
+}
+
+const EVIDENCE_Q = (doc) => 'Does this decision actually answer the question or explicitly settle a necessary part of the answer? Require the same actor, action and circumstances, allowing paraphrases. Reject topic overlap and similar language about a different situation. Decision: ' + digest(doc);
+
 export async function rankHybridCandidates(idx, query, docs, ledgerPath, {
   evidenceTopN: rawTopN = process.env.RULINGS_EVIDENCE_TOP_N,
   heldDocs = [],
   heldThreshold: rawHeld = process.env.RULINGS_JEV_T ?? process.env.LAW_JEV_T,
+  perRequest: rawPerRequest = process.env.RULINGS_JEV_PER_REQUEST,
+  parallelPasses: rawParallel = process.env.RULINGS_JEV_PARALLEL,
 } = {}) {
   const nTop = rawTopN !== undefined && String(rawTopN).trim() !== '' ? Number(rawTopN) : NaN;
   const evidenceTopN = Number.isFinite(nTop) ? nTop : 150;
   const nHeld = rawHeld !== undefined && String(rawHeld).trim() !== '' ? Number(rawHeld) : NaN;
   const heldThreshold = Number.isFinite(nHeld) ? nHeld : 0.3;
+  const perRequest = Math.min(500, parsePositiveInt(rawPerRequest, 200));
+  const parallelPasses = rawParallel === true || rawParallel === '1' || rawParallel === 'true';
   const pool = [...docs, ...heldDocs];
-  if (!pool.length) return { ids: [], evidence: new Map(), relevance: new Map(), heldIds: [] };
-  try { checkBudget(ledgerPath); }
-  catch (e) { return { failure: { pass: 'budget', failed: 1, total: 1, errors: [e.message] } }; }
-  const relRes = await jevScoresChecked(idx, query, {
+  if (!pool.length) return { ids: [], evidence: new Map(), relevance: new Map(), heldIds: [], usage: { calls: 0, inputTokens: 0, cost: 0 } };
+  const addUsage = (a, b) => ({
+    calls: (a?.calls || 0) + (b?.calls || 0),
+    inputTokens: (a?.inputTokens || 0) + (b?.inputTokens || 0),
+    cost: (a?.cost || 0) + (b?.cost || 0),
+  });
+
+  const relOpts = {
     docs: pool,
-    perRequest: 150,
+    perRequest,
+    ledgerPath,
     state: `Subject someone is about to ask a decision-maker about: ${query}`,
     question: JEV_Q,
+  };
+  const evOptsFor = (evDocs) => ({
+    docs: evDocs,
+    perRequest,
+    ledgerPath,
+    state: `Question being researched: ${query}`,
+    question: EVIDENCE_Q,
   });
-  if (relRes.failure.failed) return { failure: { ...relRes.failure, pass: relRes.failure.pass === 'budget' ? 'budget' : 'relevance' } };
+
+  if (parallelPasses && docs.length) {
+    const [relRes, evRes] = await Promise.all([
+      jevScoresChecked(idx, query, relOpts),
+      jevScoresChecked(idx, query, evOptsFor(docs)),
+    ]);
+    if (relRes.failure.failed) return { failure: { ...relRes.failure, pass: relRes.failure.pass === 'budget' ? 'budget' : 'relevance' }, usage: addUsage(relRes.usage, evRes.usage) };
+    if (evRes.failure.failed) return { failure: { ...evRes.failure, pass: evRes.failure.pass === 'budget' ? 'budget' : 'evidence' }, usage: addUsage(relRes.usage, evRes.usage) };
+    const relevance = new Map(relRes.scores.map(({ id, p }) => [id, p]));
+    const heldIds = heldDocs
+      .filter((d) => (relevance.get(d.name) ?? 0) >= heldThreshold)
+      .sort((a, b) => (relevance.get(b.name) ?? 0) - (relevance.get(a.name) ?? 0))
+      .map((d) => d.name);
+    const ranked = [...docs].sort((a, b) => (relevance.get(b.name) ?? 0) - (relevance.get(a.name) ?? 0));
+    const top = ranked.slice(0, Math.max(1, evidenceTopN));
+    const allEvidence = new Map(evRes.scores.map(({ id, p }) => [id, p]));
+    const evidence = new Map();
+    for (const d of top) {
+      if (allEvidence.has(d.name)) evidence.set(d.name, allEvidence.get(d.name));
+    }
+    top.sort((a, b) => ((evidence.get(b.name) ?? 0) - (evidence.get(a.name) ?? 0)) || ((relevance.get(b.name) ?? 0) - (relevance.get(a.name) ?? 0)));
+    return { ids: [...top, ...ranked.slice(top.length)].map((doc) => doc.name), evidence, relevance, heldIds, usage: addUsage(relRes.usage, evRes.usage) };
+  }
+
+  const relRes = await jevScoresChecked(idx, query, relOpts);
+  if (relRes.failure.failed) return { failure: { ...relRes.failure, pass: relRes.failure.pass === 'budget' ? 'budget' : 'relevance' }, usage: relRes.usage };
   const relevance = new Map(relRes.scores.map(({ id, p }) => [id, p]));
   const heldIds = heldDocs
     .filter((d) => (relevance.get(d.name) ?? 0) >= heldThreshold)
     .sort((a, b) => (relevance.get(b.name) ?? 0) - (relevance.get(a.name) ?? 0))
     .map((d) => d.name);
 
-  if (!docs.length) return { ids: [], evidence: new Map(), relevance, heldIds };
+  if (!docs.length) return { ids: [], evidence: new Map(), relevance, heldIds, usage: relRes.usage };
 
   const ranked = [...docs].sort((a, b) => (relevance.get(b.name) ?? 0) - (relevance.get(a.name) ?? 0));
   const top = ranked.slice(0, Math.max(1, evidenceTopN));
 
-  try { checkBudget(ledgerPath); }
-  catch (e) { return { failure: { pass: 'budget', failed: 1, total: 1, errors: [e.message] } }; }
-  const evRes = await jevScoresChecked(idx, query, {
-    docs: top,
-    perRequest: 150,
-    state: `Question being researched: ${query}`,
-    question: (doc) => 'Does this decision actually answer the question or explicitly settle a necessary part of the answer? Require the same actor, action and circumstances, allowing paraphrases. Reject topic overlap and similar language about a different situation. Decision: ' + digest(doc),
-  });
-  if (evRes.failure.failed) return { failure: { ...evRes.failure, pass: evRes.failure.pass === 'budget' ? 'budget' : 'evidence' } };
+  const evRes = await jevScoresChecked(idx, query, evOptsFor(top));
+  if (evRes.failure.failed) return { failure: { ...evRes.failure, pass: evRes.failure.pass === 'budget' ? 'budget' : 'evidence' }, usage: addUsage(relRes.usage, evRes.usage) };
   const evidence = new Map(evRes.scores.map(({ id, p }) => [id, p]));
   top.sort((a, b) => ((evidence.get(b.name) ?? 0) - (evidence.get(a.name) ?? 0)) || ((relevance.get(b.name) ?? 0) - (relevance.get(a.name) ?? 0)));
-  return { ids: [...top, ...ranked.slice(top.length)].map((doc) => doc.name), evidence, relevance, heldIds };
+  return { ids: [...top, ...ranked.slice(top.length)].map((doc) => doc.name), evidence, relevance, heldIds, usage: addUsage(relRes.usage, evRes.usage) };
 }
 
 // ---------- confirmation: one line per kept ruling saying what it decides about the subject ----------

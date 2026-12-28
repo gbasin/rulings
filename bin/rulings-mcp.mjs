@@ -49,16 +49,80 @@ const server = createMcpServer({
 });
 
 const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
-let chain = Promise.resolve();
+const MUTATING_TOOLS = new Set(['rulings_record', 'rulings_lean', 'rulings_status']);
+const MAX_READ_CONCURRENCY = 8;
+let writeChain = Promise.resolve();
+let activeReads = 0;
+const readQueue = [];
+const inFlight = new Set();
+
+function isMutatingLine(line) {
+  try {
+    const msg = JSON.parse(line);
+    return msg?.method === 'tools/call' && MUTATING_TOOLS.has(msg?.params?.name);
+  } catch {
+    return false;
+  }
+}
+
+function track(p) {
+  inFlight.add(p);
+  p.finally(() => inFlight.delete(p));
+  return p;
+}
+
+function dispatchRead(line, priorWrite = Promise.resolve()) {
+  const run = async () => {
+    try {
+      await server.handleLine(line);
+    } catch (err) {
+      process.stderr.write(`mcp error: ${err?.stack || err}\n`);
+    }
+  };
+  const schedule = () => {
+    if (activeReads < MAX_READ_CONCURRENCY) {
+      activeReads++;
+      return run().finally(() => {
+        activeReads--;
+        const next = readQueue.shift();
+        if (next) next();
+      });
+    }
+    return new Promise((resolve) => {
+      readQueue.push(() => {
+        activeReads++;
+        run().finally(() => {
+          activeReads--;
+          resolve();
+          const next = readQueue.shift();
+          if (next) next();
+        });
+      });
+    });
+  };
+  const p = priorWrite.then(schedule);
+  track(p);
+}
 
 rl.on('line', (line) => {
-  chain = chain.then(() => server.handleLine(line)).catch((err) => {
-    process.stderr.write(`mcp error: ${err?.stack || err}\n`);
-  });
+  if (isMutatingLine(line)) {
+    const next = writeChain.then(() => server.handleLine(line)).catch((err) => {
+      process.stderr.write(`mcp error: ${err?.stack || err}\n`);
+    });
+    writeChain = next;
+    track(next);
+  } else {
+    dispatchRead(line, writeChain);
+  }
 });
 
 rl.on('close', () => {
-  chain
+  (async () => {
+    while (inFlight.size > 0) {
+      await Promise.allSettled([...inFlight]);
+    }
+    await writeChain;
+  })()
     .finally(() => server.shutdown?.())
     .then(() => pendingDrain)
     .finally(() => {

@@ -19,7 +19,12 @@ export function corpusFingerprint(idx) {
   h.update(`v=${idx.version || 0}\nn=${idx.n || 0}\nc=${idx.corrCount || 0}\n`);
   h.update(JSON.stringify(idx.partials || []));
   h.update('\n');
-  for (const d of idx.docs || []) {
+  const sortedDocs = [...(idx.docs || [])].sort((a, b) => {
+    const ka = a.path || a.name || '';
+    const kb = b.path || b.name || '';
+    return ka < kb ? -1 : ka > kb ? 1 : 0;
+  });
+  for (const d of sortedDocs) {
     h.update([
       d.name || '',
       d.status || '',
@@ -75,8 +80,8 @@ function saveStore(cacheDir, store) {
   renameSync(tmp, p);
 }
 
-export function getCachedResult(cacheDir, key) {
-  if (!cacheDir || !isCacheEnabled()) return null;
+export function getCachedResult(cacheDir, key, { force = false } = {}) {
+  if (!cacheDir || (!force && !isCacheEnabled())) return null;
   const store = loadStore(cacheDir);
   const item = store.entries[key];
   if (!item || !item.value) return null;
@@ -126,8 +131,8 @@ export function hydrateSearchResult(cached, byName) {
   return { ...cached, groups, held, nonBinding };
 }
 
-export function setCachedResult(cacheDir, key, value, { maxEntries = Number(process.env.RULINGS_SEARCH_CACHE_MAX || DEFAULT_CACHE_MAX_ENTRIES), fingerprint = null } = {}) {
-  if (!cacheDir || !isCacheEnabled()) return false;
+export function setCachedResult(cacheDir, key, value, { maxEntries = Number(process.env.RULINGS_SEARCH_CACHE_MAX || DEFAULT_CACHE_MAX_ENTRIES), fingerprint = null, force = false } = {}) {
+  if (!cacheDir || (!force && !isCacheEnabled())) return false;
   const store = loadStore(cacheDir);
   if (fingerprint) {
     for (const [k, entry] of Object.entries(store.entries)) {
