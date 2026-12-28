@@ -18,6 +18,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as L from '../src/lib/rulings.mjs';
+import * as Rec from '../src/lib/record.mjs';
 import * as S from '../src/lib/search.mjs';
 import * as T from '../src/lib/retrieve.mjs';
 import * as C from '../src/lib/search-cache.mjs';
@@ -845,4 +846,105 @@ test('busy daemon whose ping times out is reused without spawning a duplicate or
   assert.equal(searches, 1, 'search must be routed to the busy live daemon instead of spawning a replacement');
   assert.equal(existsSync(busySock), true, 'busy daemon socket must remain intact');
   assert.equal(readdirSync(sockDir).filter((n) => n.endsWith('.sock')).length, 1, 'no replacement daemon spawned');
+});
+
+test('parseRulingFile and loadIndex resolve imported aliases and corrections when repo lives under a parent named rulings', (t) => {
+  const base = mkdtempSync(join(tmpdir(), 'rulings-nested-'));
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  const root = join(base, 'rulings', 'nested-repo');
+  mkdirSync(join(root, 'rulings'), { recursive: true });
+  mkdirSync(join(root, 'corrections'), { recursive: true });
+  mkdirSync(join(root, 'import', 'batch1'), { recursive: true });
+  const id = 'r-20260110-123456';
+  const filePath = join(root, 'rulings', `${id}.md`);
+  writeFileSync(filePath, [
+    '---',
+    'status: in force',
+    '---',
+    '- format: record-v1',
+    '- date: 2026-01-10',
+    '- kind: typed',
+    '## Words',
+    '',
+    '> Nested repo ruling',
+    '',
+    '## The question',
+    '',
+    '> Does nested root resolution work?',
+    '',
+  ].join('\n'));
+  writeFileSync(join(root, 'import', 'batch1', 'aliases.jsonl'), JSON.stringify({ id, alias: 'nested-alias-1' }) + '\n');
+  writeFileSync(join(root, 'corrections', `${id}.md`), '## Search summary\n\nClarified nested summary\n');
+
+  const parsedDirect = Rec.parseRulingFile(filePath);
+  assert.ok(parsedDirect.aliases.includes('nested-alias-1'));
+  assert.equal(parsedDirect.correctionSummary, 'Clarified nested summary');
+
+  const r = L.repo(root);
+  const idx = S.loadIndex(r);
+  assert.equal(idx.docs[0].correctionSummary, 'Clarified nested summary');
+  assert.ok(idx.docs[0].aliases.includes('nested-alias-1'));
+});
+
+test('daemon upgrade shutdown drains in-flight search past the signal deadline', async (t) => {
+  const root = makeTempRepo(t, { count: 4 });
+  const sockDir = mkdtempSync(join(tmpdir(), 'rsd-drain-'));
+  t.after(() => rmSync(sockDir, { recursive: true, force: true }));
+  const paths = daemonPaths(root, { sockDir });
+  const { embedStub, jevStub } = writeDaemonStubs(root, { jevDelayMs: 120 });
+
+  const prevEmbed = process.env.RULINGS_EMBED_CALL;
+  const prevJev = process.env.RULINGS_JEV_CALL;
+  process.env.RULINGS_EMBED_CALL = embedStub;
+  process.env.RULINGS_JEV_CALL = jevStub;
+  t.after(() => {
+    if (prevEmbed === undefined) delete process.env.RULINGS_EMBED_CALL;
+    else process.env.RULINGS_EMBED_CALL = prevEmbed;
+    if (prevJev === undefined) delete process.env.RULINGS_JEV_CALL;
+    else process.env.RULINGS_JEV_CALL = prevJev;
+  });
+
+  const server = createSearchDaemonServer({
+    repoRoot: root,
+    sockDir,
+    metaPath: paths.metaPath,
+    idleMs: 60_000,
+    shutdownDeadlineMs: 40,
+    upgradeDrainMs: 3000,
+  });
+  const started = await server.start();
+
+  const searchPromise = new Promise((resolve, reject) => {
+    const s = createConnection(started.sockPath);
+    let buf = '';
+    s.setEncoding('utf8');
+    s.on('error', reject);
+    s.on('connect', () => {
+      s.write(JSON.stringify({ op: 'search', query: 'drain me cleanly', opts: { approach: 'jev-hybrid', noCache: true } }) + '\n');
+    });
+    s.on('data', (c) => { buf += c; });
+    s.on('end', () => {
+      const msgs = buf.trim().split('\n').filter(Boolean).map((l) => JSON.parse(l));
+      resolve(msgs.at(-1));
+    });
+  });
+
+  await new Promise((res) => setTimeout(res, 60));
+  const shutResp = await new Promise((resolve, reject) => {
+    const s = createConnection(started.sockPath);
+    let buf = '';
+    s.setEncoding('utf8');
+    s.on('error', reject);
+    s.on('connect', () => s.write(JSON.stringify({ op: 'shutdown' }) + '\n'));
+    s.on('data', (c) => { buf += c; });
+    s.on('end', () => resolve(JSON.parse(buf.trim())));
+  });
+  assert.equal(shutResp.ok, true);
+
+  const finalMsg = await searchPromise;
+  assert.equal(finalMsg?.type, 'result');
+  assert.equal(finalMsg?.ok, true, `expected in-flight search to finish during upgrade drain, got: ${JSON.stringify(finalMsg)}`);
+  // Give shutdown a moment to clean up files.
+  await new Promise((res) => setTimeout(res, 100));
+  assert.equal(existsSync(started.sockPath), false);
 });

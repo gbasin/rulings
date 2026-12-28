@@ -61,7 +61,7 @@ function groupPartialsByReplacement(partials) {
   return map;
 }
 function indexDoc(r, p, partialsByReplacement, { captureDate } = {}) {
-  const x = parseRulingFile(p);
+  const x = parseRulingFile(p, { root: r.root });
   const group = groupOf(x);
   if (captureDate && (!['binding', 'conflict'].includes(group) || x.date > captureDate)) return null;
   const linked = x.path === join(r.rulings, `${x.name}.md`) ? (partialsByReplacement.get(x.name) || []) : [];

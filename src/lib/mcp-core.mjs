@@ -177,10 +177,8 @@ export function createMcpServer({
 } = {}) {
   const idleUnloadMs = rawIdleUnloadMs !== undefined ? rawIdleUnloadMs : parseIdleUnloadMs(process.env.RULINGS_MCP_IDLE_UNLOAD_MS);
   const r = L.repo(repoRoot);
-  const gitDirs = S.resolveGitDirs(r.root);
   let cachedIndex = null;
   let staleIndex = null;
-  let cachedFingerprint = null;
   const embedStoreRef = { current: null };
   let inFlightSearches = 0;
   let idleTimer = null;
@@ -226,7 +224,6 @@ export function createMcpServer({
   function invalidateIndex() {
     if (cachedIndex) staleIndex = cachedIndex;
     cachedIndex = null;
-    cachedFingerprint = null;
   }
 
   // Lazy-loaded warm in-RAM search index; stats files on every call so in-place edits and nested dirs are never missed,
@@ -234,7 +231,6 @@ export function createMcpServer({
   function getWarmIndex() {
     cachedIndex = S.loadIndex(r, { current: cachedIndex || staleIndex });
     staleIndex = null;
-    cachedFingerprint = null;
     return cachedIndex;
   }
 
