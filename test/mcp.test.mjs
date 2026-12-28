@@ -587,4 +587,35 @@ test('MCP stdio executes concurrent rulings_search requests in parallel while se
   ]);
   assert.equal(w1.result.isError, undefined, w1.result.content[0].text);
   assert.equal(w2.result.isError, undefined, w2.result.content[0].text);
+
+  // Pipelined write -> read sent in the same burst must preserve causal order.
+  const pipelinedRead = new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`timeout pipelined; stderr=${stderr}`)), 15000);
+    pending.set(8, (msg) => { clearTimeout(timer); resolve(msg); });
+  });
+  const pipelinedWrite = new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`timeout pipelined write; stderr=${stderr}`)), 15000);
+    pending.set(7, (msg) => { clearTimeout(timer); resolve(msg); });
+  });
+  proc.stdin.write(
+    JSON.stringify({
+      jsonrpc: '2.0', id: 7, method: 'tools/call',
+      params: {
+        name: 'rulings_record',
+        arguments: {
+          date: '2026-01-20', session: 's-pipe', message: 'm-pipe', kind: 'typed',
+          words: 'Pipelined write visibility ruling', question: 'Pipelined question?',
+          aliases: ['pipe-alias-99'], no_push: true,
+        },
+      },
+    }) + '\n' +
+    JSON.stringify({
+      jsonrpc: '2.0', id: 8, method: 'tools/call',
+      params: { name: 'rulings_show', arguments: { id: 'pipe-alias-99' } },
+    }) + '\n',
+  );
+  const [pw, pr] = await Promise.all([pipelinedWrite, pipelinedRead]);
+  assert.equal(pw.result.isError, undefined, pw.result.content[0].text);
+  assert.equal(pr.result.isError, undefined, pr.result.content[0].text);
+  assert.match(pr.result.content[0].text, /Pipelined write visibility ruling/);
 });

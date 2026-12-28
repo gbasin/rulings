@@ -3,7 +3,7 @@
 // A ruling counts at capture with two required fields: verbatim words, and the exact question
 // they answered (with every option shown, when it was a multiple-choice question). Recording
 // writes one file, commits it, and pushes with a fetch-rebase-retry loop straight to main.
-import { readFileSync, existsSync, mkdirSync, readdirSync, openSync, writeSync, closeSync, unlinkSync } from 'node:fs';
+import { readFileSync, existsSync, mkdirSync, readdirSync, openSync, writeSync, closeSync, unlinkSync, statSync } from 'node:fs';
 import { join, basename, sep } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -118,16 +118,49 @@ export function renderRecord(id, rec, { status = 'in force' } = {}) {
 const section = (body, name) => { const m = body.match(new RegExp(`\\n## ${name}[^\\n]*\\n([\\s\\S]*?)(?=\\n## |$)`)); return m ? m[1] : ''; };
 const quotes = (s) => s.split('\n').filter((l) => l.startsWith('>')).map((l) => l.replace(/^> ?/, '')).join('\n').trim();
 // Aliases added after a ruling was written (its file is immutable) live in import/*/aliases.jsonl.
+export function aliasFiles(r) {
+  const root = typeof r === 'string' ? r : r.root;
+  const dir = join(root, 'import');
+  if (!existsSync(dir)) return [];
+  const out = [];
+  for (const d of readdirSync(dir)) {
+    const f = join(dir, d, 'aliases.jsonl');
+    if (existsSync(f)) out.push(f);
+  }
+  return out.sort();
+}
 const aliasCache = new Map();
+export function clearAliasCache(root = null) {
+  if (root) aliasCache.delete(root);
+  else aliasCache.clear();
+}
+function aliasFilesSig(files) {
+  const parts = [];
+  for (const f of files) {
+    try {
+      const st = statSync(f);
+      parts.push(`${f}:${st.mtimeMs}:${st.size}`);
+    } catch {}
+  }
+  return parts.join('|');
+}
 function laterAliases(path) {
   const root = path.replace(/\/(?:rulings|proposals)\/(?:[^/]+\/)*[^/]+\.md$/, '');
-  if (!aliasCache.has(root)) {
+  const files = aliasFiles(root);
+  const sig = aliasFilesSig(files);
+  const cached = aliasCache.get(root);
+  if (!cached || cached.sig !== sig) {
     const m = new Map();
-    const dir = join(root, 'import');
-    if (existsSync(dir)) for (const d of readdirSync(dir)) { const f = join(dir, d, 'aliases.jsonl'); if (existsSync(f)) for (const l of readFileSync(f, 'utf8').split('\n').filter(Boolean)) { const x = JSON.parse(l); if (!m.has(x.id)) m.set(x.id, []); m.get(x.id).push(x.alias); } }
-    aliasCache.set(root, m);
+    for (const f of files) {
+      for (const l of readFileSync(f, 'utf8').split('\n').filter(Boolean)) {
+        const x = JSON.parse(l);
+        if (!m.has(x.id)) m.set(x.id, []);
+        m.get(x.id).push(x.alias);
+      }
+    }
+    aliasCache.set(root, { sig, map: m });
   }
-  return aliasCache.get(root).get(basename(path, '.md')) || [];
+  return aliasCache.get(root).map.get(basename(path, '.md')) || [];
 }
 function correctionSummaryFor(path, name) {
   const root = path.replace(/\/(?:rulings|proposals)\/(?:[^/]+\/)*[^/]+\.md$/, '');

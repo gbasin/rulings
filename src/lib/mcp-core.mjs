@@ -229,15 +229,12 @@ export function createMcpServer({
     cachedFingerprint = null;
   }
 
-  // Lazy-loaded warm in-RAM search index; refreshes incrementally only when HEAD / git index / dir signatures change.
+  // Lazy-loaded warm in-RAM search index; stats files on every call so in-place edits and nested dirs are never missed,
+  // while avoiding JSON reloads and file reparses on unchanged records.
   function getWarmIndex() {
-    const fp = S.repoFingerprint(r, gitDirs);
-    if (cachedIndex && cachedFingerprint === fp && !fp.startsWith('no-git::')) {
-      return cachedIndex;
-    }
     cachedIndex = S.loadIndex(r, { current: cachedIndex || staleIndex });
     staleIndex = null;
-    cachedFingerprint = fp;
+    cachedFingerprint = null;
     return cachedIndex;
   }
 

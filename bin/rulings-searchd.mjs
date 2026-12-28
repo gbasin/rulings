@@ -12,17 +12,25 @@ function argValue(argv, name) {
 
 const argv = process.argv.slice(2);
 const repoRoot = argValue(argv, '--repo') || process.env.RULINGS_REPO || process.env.DECISIONS_REPO || process.cwd();
+const sockDir = argValue(argv, '--sock-dir');
 const sockPath = argValue(argv, '--sock');
 const metaPath = argValue(argv, '--meta');
 
 const daemon = createSearchDaemonServer({
   repoRoot,
+  sockDir: sockDir || undefined,
   sockPath: sockPath || undefined,
   metaPath: metaPath || undefined,
   onExit: () => process.exit(0),
 });
 
+let shuttingDown = false;
 const handleSignal = () => {
+  if (shuttingDown) {
+    try { daemon.cleanupFiles(); } catch {}
+    process.exit(0);
+  }
+  shuttingDown = true;
   void daemon.shutdown();
 };
 process.on('SIGTERM', handleSignal);

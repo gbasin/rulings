@@ -71,7 +71,7 @@ function track(p) {
   return p;
 }
 
-function dispatchRead(line) {
+function dispatchRead(line, priorWrite = Promise.resolve()) {
   const run = async () => {
     try {
       await server.handleLine(line);
@@ -79,28 +79,29 @@ function dispatchRead(line) {
       process.stderr.write(`mcp error: ${err?.stack || err}\n`);
     }
   };
-  if (activeReads < MAX_READ_CONCURRENCY) {
-    activeReads++;
-    const p = run().finally(() => {
-      activeReads--;
-      const next = readQueue.shift();
-      if (next) next();
-    });
-    track(p);
-  } else {
-    let done;
-    const gate = new Promise((resolve) => { done = resolve; });
-    track(gate);
-    readQueue.push(() => {
+  const schedule = () => {
+    if (activeReads < MAX_READ_CONCURRENCY) {
       activeReads++;
-      run().finally(() => {
+      return run().finally(() => {
         activeReads--;
-        done();
         const next = readQueue.shift();
         if (next) next();
       });
+    }
+    return new Promise((resolve) => {
+      readQueue.push(() => {
+        activeReads++;
+        run().finally(() => {
+          activeReads--;
+          resolve();
+          const next = readQueue.shift();
+          if (next) next();
+        });
+      });
     });
-  }
+  };
+  const p = priorWrite.then(schedule);
+  track(p);
 }
 
 rl.on('line', (line) => {
@@ -111,7 +112,7 @@ rl.on('line', (line) => {
     writeChain = next;
     track(next);
   } else {
-    dispatchRead(line);
+    dispatchRead(line, writeChain);
   }
 });
 

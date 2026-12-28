@@ -7,11 +7,13 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   utimesSync,
   writeFileSync,
 } from 'node:fs';
+import { createConnection, createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -351,10 +353,13 @@ test('daemon bypasses tests by default and handles auto-start, stampede, warm, s
     assert.equal(res.approach, 'jev-hybrid');
     assert.equal(res.ordered[0], 'r-20260102-000002');
   }
-  assert.equal(existsSync(paths.sockPath), true);
   assert.equal(existsSync(paths.metaPath), true);
   const meta1 = JSON.parse(readFileSync(paths.metaPath, 'utf8'));
   assert.ok(meta1.pid > 0);
+  assert.equal(typeof meta1.sockPath, 'string');
+  assert.equal(existsSync(meta1.sockPath), true);
+  const sockFilesAfterStampede = readdirSync(sockDir).filter((n) => n.endsWith('.sock'));
+  assert.equal(sockFilesAfterStampede.length, 1, `expected exactly 1 daemon socket after stampede, got: ${sockFilesAfterStampede}`);
 
   // 2. SearchIncomplete faithfully propagates across IPC (maps to exit 4 in CLI).
   await assert.rejects(
@@ -371,12 +376,21 @@ test('daemon bypasses tests by default and handles auto-start, stampede, warm, s
   assert.equal(cliJson.stage0.embedded, 0);
   assert.equal(cliJson.stage0.reused, 10);
 
-  // 4. Add ruling + notifyDaemonWarm refreshes warm store.
+  // 4. Add ruling + notifyDaemonWarm refreshes warm store before the next search runs.
+  const { embedLog } = writeDaemonStubs(root, { count: 20 });
+  const beforeWarmDocLines = existsSync(embedLog)
+    ? readFileSync(embedLog, 'utf8').trim().split('\n').filter((l) => l.startsWith('doc:')).length
+    : 0;
   writeFileSync(join(root, 'rulings', 'r-20260120-abcdef.md'), '---\nstatus: in force\n---\n- format: record-v1\n- date: 2026-01-20\n- kind: typed\n## Words\n\n> Fresh warmed ruling\n\n## The question\n\n> Warmed?\n');
   notifyDaemonWarm(r);
   await new Promise((res) => setTimeout(res, 400));
+  const afterWarmDocLines = existsSync(embedLog)
+    ? readFileSync(embedLog, 'utf8').trim().split('\n').filter((l) => l.startsWith('doc:')).length
+    : 0;
+  assert.equal(afterWarmDocLines - beforeWarmDocLines, 1, 'notifyDaemonWarm must trigger incremental embed before next search');
   const afterWarm = await searchViaDaemonOrLocal(r, 'fresh warmed ruling', { approach: 'jev-hybrid' });
   assert.equal(afterWarm.index.docs, 11);
+  assert.equal(afterWarm.stage0.embedded, 0);
 
   // 5. envSig mismatch bypasses to in-process WITHOUT killing the existing daemon!
   const prevCap = process.env.RULINGS_DAILY_CAP_USD;
@@ -404,15 +418,15 @@ test('daemon bypasses tests by default and handles auto-start, stampede, warm, s
   const idlePaths = daemonPaths(root, { sockDir: idleSockDir });
   const server = createSearchDaemonServer({
     repoRoot: root,
-    sockPath: idlePaths.sockPath,
+    sockDir: idleSockDir,
     metaPath: idlePaths.metaPath,
     idleMs: 120,
   });
-  await server.start();
-  assert.equal(existsSync(idlePaths.sockPath), true);
+  const started = await server.start();
+  assert.equal(existsSync(started.sockPath), true);
   assert.equal(existsSync(idlePaths.metaPath), true);
   await new Promise((res) => setTimeout(res, 350));
-  assert.equal(existsSync(idlePaths.sockPath), false, 'idle exit must unlink .sock');
+  assert.equal(existsSync(started.sockPath), false, 'idle exit must unlink .sock');
   assert.equal(existsSync(idlePaths.metaPath), false, 'idle exit must unlink .json');
 });
 
@@ -503,4 +517,332 @@ test('daemon single-flights concurrent embed sync, bypasses read-only socket dir
   const afterDocLines = readFileSync(embedLog, 'utf8').trim().split('\n').filter((l) => l.startsWith('doc:'));
   assert.equal(afterDocLines.length - beforeDocLines, 1, `expected exactly 1 incremental doc embed batch, got: ${afterDocLines.slice(beforeDocLines)}`);
   assert.equal(afterDocLines.at(-1), 'doc:1');
+});
+
+test('constructor/toString prototype keys, duplicate-alias order, and later-added aliases in loadIndex', (t) => {
+  const root = makeTempRepo(t, { count: 4 });
+  const r = L.repo(root);
+
+  let idx = S.buildIndex(r);
+  // Querying unindexed prototype keys must not throw.
+  assert.doesNotThrow(() => S.bm25(idx, 'constructor toString valueOf hasOwnProperty'));
+
+  // Appending a ruling containing "constructor" and "toString" must not throw.
+  const protoFile = join(root, 'rulings', 'r-20260115-aaaaaa.md');
+  writeFileSync(protoFile, '---\nstatus: in force\n---\n- format: record-v1\n- date: 2026-01-15\n- kind: typed\n## Words\n\n> Use constructor injection and toString helpers\n\n## The question\n\n> Prototype key?\n');
+  idx = S.loadIndex(r, { current: idx });
+  assert.ok(S.bm25(idx, 'constructor').some((h) => h.name === 'r-20260115-aaaaaa'));
+
+  // Editing that ruling must also work without prototype collision.
+  bumpTime(protoFile, 3000);
+  writeFileSync(protoFile, '---\nstatus: superseded by r-20260101-000001\n---\n- format: record-v1\n- date: 2026-01-15\n- kind: typed\n## Words\n\n> Use constructor injection and toString helpers\n\n## The question\n\n> Prototype key?\n');
+  idx = S.loadIndex(r, { current: idx });
+  assert.equal(idx.docs.find((d) => d.name === 'r-20260115-aaaaaa').group, 'superseded');
+
+  // Duplicate alias precedence preserves sorted path order across edits.
+  const aPath = join(root, 'rulings', 'r-20260101-000001.md');
+  const bPath = join(root, 'rulings', 'r-20260102-000002.md');
+  bumpTime(aPath, 4000);
+  bumpTime(bPath, 4000);
+  writeFileSync(aPath, '---\nstatus: in force\n---\n- format: record-v1\n- date: 2026-01-01\n- kind: typed\n- aliases: dup-alias\n## Words\n\n> Doc A edited\n\n## The question\n\n> Q A?\n');
+  writeFileSync(bPath, '---\nstatus: in force\n---\n- format: record-v1\n- date: 2026-01-02\n- kind: typed\n- aliases: dup-alias\n## Words\n\n> Doc B\n\n## The question\n\n> Q B?\n');
+  idx = S.loadIndex(r, { current: idx });
+  assert.equal(C.resolveExactId(idx.docs, 'dup-alias').name, 'r-20260101-000001');
+  bumpTime(aPath, 6000);
+  writeFileSync(aPath, '---\nstatus: in force\n---\n- format: record-v1\n- date: 2026-01-01\n- kind: typed\n- aliases: dup-alias\n## Words\n\n> Doc A edited again\n\n## The question\n\n> Q A?\n');
+  idx = S.loadIndex(r, { current: idx });
+  assert.equal(C.resolveExactId(idx.docs, 'dup-alias').name, 'r-20260101-000001');
+
+  // Later-added alias in import/*/aliases.jsonl is picked up by incremental loadIndex.
+  mkdirSync(join(root, 'import', 'batch1'), { recursive: true });
+  writeFileSync(join(root, 'import', 'batch1', 'aliases.jsonl'), JSON.stringify({ id: 'r-20260103-000003', alias: 'legacy-xyz' }) + '\n');
+  idx = S.loadIndex(r, { current: idx });
+  assert.equal(C.resolveExactId(idx.docs, 'legacy-xyz')?.name, 'r-20260103-000003');
+});
+
+test('mixed sync and async budget locks do not deadlock and concurrent searches isolate jev usage', async (t) => {
+  const root = makeTempRepo(t, { count: 4 });
+  const ledger = join(root, '.cache', 'spend.jsonl');
+  mkdirSync(join(root, '.cache'), { recursive: true });
+  const jevStub = join(root, '.cache', 'usage-jev.mjs');
+  writeFileSync(jevStub, `
+    export default async (state, qs) => {
+      const slow = state.includes('slow-q');
+      await new Promise((r) => setTimeout(r, slow ? 80 : 10));
+      return {
+        usage: { input_tokens: slow ? 2000 : 100 },
+        answers: Object.fromEntries(Object.keys(qs).map((k) => [k, { noul: 0.7 }])),
+      };
+    };
+  `);
+  const script = `
+    import { reserveBudget, settleBudget, reserveBudgetAsync, settleBudgetAsync, rankHybridCandidates } from './src/lib/retrieve.mjs';
+    const ledger = ${JSON.stringify(ledger)};
+    // Interleave async and sync reservations on the same ledger file without deadlocking.
+    const rA = await reserveBudgetAsync(0.01, ledger);
+    const rS = reserveBudget(0.01, ledger);
+    settleBudget(rS, { at: new Date().toISOString(), model: 'jev', input_tokens: 10, cost: 0.0001, ms: 1 }, ledger);
+    await settleBudgetAsync(rA, { at: new Date().toISOString(), model: 'jev', input_tokens: 20, cost: 0.0002, ms: 1 }, ledger);
+
+    const docs = Array.from({ length: 5 }, (_, i) => ({
+      name: 'r-20260101-00000' + i, group: 'binding', topic: 't',
+      words: 'W ' + i, question: 'Q ' + i, statement: 'S ' + i, partials: [],
+    }));
+    const [slow, fast] = await Promise.all([
+      rankHybridCandidates({ docs }, 'slow-q', docs, ledger, { perRequest: 10 }),
+      rankHybridCandidates({ docs }, 'fast-q', docs, ledger, { perRequest: 10 }),
+    ]);
+    console.log(JSON.stringify({ slow: slow.usage, fast: fast.usage }));
+  `;
+  const proc = execFileSync(process.execPath, ['--input-type=module', '-e', script], {
+    encoding: 'utf8',
+    timeout: 10000,
+    env: {
+      ...process.env,
+      RULINGS_JEV_CALL: jevStub,
+      RULINGS_SEARCH_LEDGER: ledger,
+      RULINGS_ENFORCE_CAP_IN_TEST: '1',
+      RULINGS_DAILY_CAP_USD: '5',
+    },
+  });
+  const { slow, fast } = JSON.parse(proc);
+  assert.equal(slow.calls, 2);
+  assert.equal(slow.inputTokens, 4000);
+  assert.equal(fast.calls, 2);
+  assert.equal(fast.inputTokens, 200);
+});
+
+test('daemon handles null payload, idle socket shutdown, embed rejection, in-place edit, and ledger env does not bypass', async (t) => {
+  assert.equal(shouldUseDaemon('jev-hybrid', { RULINGS_SEARCH_LEDGER: '/tmp/ledger.jsonl' }), true);
+  assert.equal(shouldUseDaemon('jev-hybrid', { LAW_SEARCH_LEDGER: '/tmp/ledger.jsonl' }), true);
+
+  const root = makeTempRepo(t, { count: 4 });
+  const r = L.repo(root);
+  const sockDir = mkdtempSync(join(tmpdir(), 'rsd-hard-'));
+  t.after(() => rmSync(sockDir, { recursive: true, force: true }));
+  const paths = daemonPaths(root, { sockDir });
+
+  // Stub embedder that always rejects so we verify daemon stays alive and handles it gracefully.
+  const badEmbed = join(root, '.cache', 'bad-embed.mjs');
+  mkdirSync(join(root, '.cache'), { recursive: true });
+  writeFileSync(badEmbed, `export default async () => { throw new Error('boom embed'); };\n`);
+  const prevEmbed = process.env.RULINGS_EMBED_CALL;
+  process.env.RULINGS_EMBED_CALL = badEmbed;
+  t.after(() => {
+    if (prevEmbed === undefined) delete process.env.RULINGS_EMBED_CALL;
+    else process.env.RULINGS_EMBED_CALL = prevEmbed;
+  });
+
+  const server = createSearchDaemonServer({
+    repoRoot: root,
+    sockDir,
+    metaPath: paths.metaPath,
+    idleMs: 60_000,
+  });
+  const started = await server.start();
+
+  // 1. Sending `null\n` must return error JSON and keep the daemon alive.
+  const nullResp = await new Promise((resolve, reject) => {
+    const s = createConnection(started.sockPath);
+    let buf = '';
+    s.setEncoding('utf8');
+    s.on('error', reject);
+    s.on('connect', () => s.write('null\n'));
+    s.on('data', (c) => { buf += c; });
+    s.on('end', () => resolve(JSON.parse(buf.trim())));
+  });
+  assert.equal(nullResp.ok, false);
+
+  // 2. Embed failure during warm must NOT trigger unhandledRejection or kill the daemon.
+  const warmResp = await new Promise((resolve, reject) => {
+    const s = createConnection(started.sockPath);
+    let buf = '';
+    s.setEncoding('utf8');
+    s.on('error', reject);
+    s.on('connect', () => s.write(JSON.stringify({ op: 'warm' }) + '\n'));
+    s.on('data', (c) => { buf += c; });
+    s.on('end', () => resolve(JSON.parse(buf.trim())));
+  });
+  assert.equal(warmResp.ok, true);
+  await new Promise((res) => setTimeout(res, 150));
+
+  // 3. In-place edit (no git commit) is detected on the next daemon search.
+  const target = join(root, 'rulings', 'r-20260101-000001.md');
+  bumpTime(target, 5000);
+  writeFileSync(target, '---\nstatus: in force\n---\n- format: record-v1\n- date: 2026-01-01\n- kind: typed\n## Words\n\n> Updated in place zebraunicorn\n\n## The question\n\n> In place?\n');
+  const searchResp = await new Promise((resolve, reject) => {
+    const s = createConnection(started.sockPath);
+    let buf = '';
+    s.setEncoding('utf8');
+    s.on('error', reject);
+    s.on('connect', () => s.write(JSON.stringify({ op: 'search', query: 'zebraunicorn', opts: { approach: 'local-hybrid', noCache: true } }) + '\n'));
+    s.on('data', (c) => { buf += c; });
+    s.on('end', () => {
+      const lines = buf.trim().split('\n').map((l) => JSON.parse(l));
+      resolve(lines);
+    });
+  });
+  assert.equal(searchResp[0].type, 'accepted');
+  const finalMsg = searchResp.at(-1);
+  assert.equal(finalMsg.type, 'result');
+  assert.equal(finalMsg.ok, false, 'stage0 fails gracefully on bad embed instead of crashing daemon');
+  assert.ok(finalMsg.incomplete);
+
+  // 4. Open idle socket must NOT hang shutdown().
+  const idleClient = createConnection(started.sockPath);
+  idleClient.on('error', () => {});
+  await new Promise((res) => idleClient.once('connect', res));
+  const tShut = Date.now();
+  await server.shutdown();
+  idleClient.destroy();
+  assert.ok(Date.now() - tShut < 2000, 'shutdown must destroy idle open sockets immediately');
+  assert.equal(existsSync(started.sockPath), false);
+});
+
+test('daemon disconnect after accepted throws SearchIncomplete for paid approaches instead of double-billing', async (t) => {
+  const root = makeTempRepo(t, { count: 4 });
+  const r = L.repo(root);
+  const sockDir = mkdtempSync(join(tmpdir(), 'rsd-disc-'));
+  t.after(() => rmSync(sockDir, { recursive: true, force: true }));
+  const paths = daemonPaths(root, { sockDir });
+  const fakeSock = join(sockDir, `${paths.repoHash}.${process.pid}.dead01.sock`);
+  const stamp = codeStamp();
+  const sig = envSig({
+    ...process.env,
+    RULINGS_DAEMON_ALLOW_TEST: '1',
+    RULINGS_DAEMON_SOCK_DIR: sockDir,
+    RULINGS_SEARCH_CACHE: '0',
+    RULINGS_SEARCH_LEDGER: 'off',
+  });
+
+  const fakeServer = createServer((socket) => {
+    let buf = '';
+    socket.setEncoding('utf8');
+    socket.on('error', () => {});
+    socket.on('data', (chunk) => {
+      buf += chunk;
+      const nl = buf.indexOf('\n');
+      if (nl < 0) return;
+      const req = JSON.parse(buf.slice(0, nl));
+      if (req.op === 'ping') {
+        socket.end(JSON.stringify({ ok: true, pid: process.pid, sockPath: fakeSock, codeStamp: stamp, envSig: sig }) + '\n');
+      } else if (req.op === 'search') {
+        socket.write(JSON.stringify({ type: 'accepted' }) + '\n');
+        setTimeout(() => socket.destroy(), 30);
+      }
+    });
+  });
+  await new Promise((res) => fakeServer.listen(fakeSock, res));
+  chmodSync(fakeSock, 0o600);
+  writeFileSync(paths.metaPath, JSON.stringify({ pid: process.pid, sockPath: fakeSock, repoRoot: r.root, codeStamp: stamp, envSig: sig }));
+  t.after(() => fakeServer.close());
+
+  const saved = {};
+  for (const [k, v] of Object.entries({
+    RULINGS_DAEMON_ALLOW_TEST: '1',
+    RULINGS_DAEMON_SOCK_DIR: sockDir,
+    RULINGS_SEARCH_CACHE: '0',
+    RULINGS_SEARCH_LEDGER: 'off',
+  })) {
+    saved[k] = process.env[k];
+    process.env[k] = v;
+  }
+  t.after(() => {
+    for (const [k, v] of Object.entries(saved)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  });
+
+  await assert.rejects(
+    () => searchViaDaemonOrLocal(r, 'do not double bill', { approach: 'jev-hybrid' }),
+    (err) => err instanceof T.SearchIncomplete && /double billing/i.test(err.message + JSON.stringify(err.failures)),
+  );
+});
+
+test('overlapping daemon upgrade: old daemon exit does not unlink new daemon socket', async (t) => {
+  const root = makeTempRepo(t, { count: 4 });
+  const sockDir = mkdtempSync(join(tmpdir(), 'rsd-ovl-'));
+  t.after(() => rmSync(sockDir, { recursive: true, force: true }));
+  const paths = daemonPaths(root, { sockDir });
+
+  const d1 = createSearchDaemonServer({ repoRoot: root, sockDir, metaPath: paths.metaPath, idleMs: 60_000 });
+  const s1 = await d1.start();
+  const d2 = createSearchDaemonServer({ repoRoot: root, sockDir, metaPath: paths.metaPath, idleMs: 60_000 });
+  const s2 = await d2.start();
+  assert.notEqual(s1.sockPath, s2.sockPath);
+
+  // Old daemon exits: must delete s1.sock ONLY, leaving s2.sock and meta.json untouched.
+  await d1.shutdown();
+  assert.equal(existsSync(s1.sockPath), false);
+  assert.equal(existsSync(s2.sockPath), true);
+  assert.equal(existsSync(paths.metaPath), true);
+  const meta = JSON.parse(readFileSync(paths.metaPath, 'utf8'));
+  assert.equal(meta.sockPath, s2.sockPath);
+
+  await d2.shutdown();
+  assert.equal(existsSync(s2.sockPath), false);
+  assert.equal(existsSync(paths.metaPath), false);
+});
+
+test('busy daemon whose ping times out is reused without spawning a duplicate or unlinking its socket', async (t) => {
+  const root = makeTempRepo(t, { count: 4 });
+  const r = L.repo(root);
+  const sockDir = mkdtempSync(join(tmpdir(), 'rsd-busy-'));
+  t.after(() => rmSync(sockDir, { recursive: true, force: true }));
+  const paths = daemonPaths(root, { sockDir });
+  const busySock = join(sockDir, `${paths.repoHash}.${process.pid}.b05101.sock`);
+  const stamp = codeStamp();
+  const saved = {};
+  for (const [k, v] of Object.entries({
+    RULINGS_DAEMON_ALLOW_TEST: '1',
+    RULINGS_DAEMON_SOCK_DIR: sockDir,
+    RULINGS_SEARCH_CACHE: '0',
+    RULINGS_SEARCH_LEDGER: 'off',
+  })) {
+    saved[k] = process.env[k];
+    process.env[k] = v;
+  }
+  t.after(() => {
+    for (const [k, v] of Object.entries(saved)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  });
+  const sig = envSig(process.env);
+  let pings = 0;
+  let searches = 0;
+  const fakeServer = createServer((socket) => {
+    let buf = '';
+    socket.setEncoding('utf8');
+    socket.on('error', () => {});
+    socket.on('data', (chunk) => {
+      buf += chunk;
+      const nl = buf.indexOf('\n');
+      if (nl < 0) return;
+      const req = JSON.parse(buf.slice(0, nl));
+      if (req.op === 'ping') {
+        pings++;
+        // Never answer ping within 350ms to simulate synchronous ONNX load/inference.
+        setTimeout(() => {
+          try { socket.end(JSON.stringify({ ok: true, pid: process.pid, sockPath: busySock, codeStamp: stamp, envSig: sig }) + '\n'); } catch {}
+        }, 600);
+      } else if (req.op === 'search') {
+        searches++;
+        socket.write(JSON.stringify({ type: 'accepted' }) + '\n');
+        socket.end(JSON.stringify({ type: 'result', ok: true, result: { query: req.query, approach: 'jev-hybrid', ordered: ['r-20260101-000001'], groups: [], held: [], nonBinding: [], heldIds: [], index: { docs: 4 }, calls: 0, cost: 0, ms: 5 } }) + '\n');
+      }
+    });
+  });
+  await new Promise((res) => fakeServer.listen(busySock, res));
+  chmodSync(busySock, 0o600);
+  writeFileSync(paths.metaPath, JSON.stringify({ pid: process.pid, sockPath: busySock, repoRoot: r.root, codeStamp: stamp, envSig: sig }));
+  t.after(() => fakeServer.close());
+
+  const res = await searchViaDaemonOrLocal(r, 'busy test', { approach: 'jev-hybrid' });
+  assert.equal(res.ordered[0], 'r-20260101-000001');
+  assert.ok(pings >= 1, 'ping was attempted and timed out');
+  assert.equal(searches, 1, 'search must be routed to the busy live daemon instead of spawning a replacement');
+  assert.equal(existsSync(busySock), true, 'busy daemon socket must remain intact');
+  assert.equal(readdirSync(sockDir).filter((n) => n.endsWith('.sock')).length, 1, 'no replacement daemon spawned');
 });

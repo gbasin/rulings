@@ -13,6 +13,7 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
+  readdirSync,
   realpathSync,
   renameSync,
   statSync,
@@ -22,7 +23,7 @@ import {
 } from 'node:fs';
 import { createConnection, createServer } from 'node:net';
 import { homedir, tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import * as L from './rulings.mjs';
@@ -35,10 +36,15 @@ export const DEFAULT_DAEMON_IDLE_MS = 30 * 60 * 1000;
 const START_LOCK_STALE_MS = 15 * 1000;
 const START_WAIT_MS = 3000;
 const SHUTDOWN_WAIT_MS = 1500;
+const SHUTDOWN_DEADLINE_MS = 5000;
+const HEARTBEAT_INTERVAL_MS = 15 * 1000;
+const IDLE_SOCKET_TIMEOUT_MS = 10 * 1000;
+const SPAWN_FAIL_COOLDOWN_MS = 10 * 1000;
 const MAX_LINE_BYTES = 1024 * 1024;
 const SEARCHD_BIN = fileURLToPath(new URL('../../bin/rulings-searchd.mjs', import.meta.url));
 const LIB_DIR = fileURLToPath(new URL('.', import.meta.url));
 const PKG_PATH = fileURLToPath(new URL('../../package.json', import.meta.url));
+const spawnFailUntil = new Map();
 
 const SUPPORTED_APPROACHES = new Set([
   'local-hybrid',
@@ -65,8 +71,6 @@ const TEST_BYPASS_VARS = [
   'RULINGS_OPENAI_CALL',
   'RULINGS_EMBED_SIMULATE_MISSING_DEPS',
   'RULINGS_ENFORCE_CAP_IN_TEST',
-  'RULINGS_SEARCH_LEDGER',
-  'LAW_SEARCH_LEDGER',
 ];
 
 const ENV_SIG_PLAIN_VARS = [
@@ -106,7 +110,12 @@ const ENV_SIG_PLAIN_VARS = [
   'RULINGS_ENFORCE_CAP_IN_TEST',
   'RULINGS_JEV_RESERVE_FLOOR_USD',
   'RULINGS_SEARCH_RETRIES',
+  'LAW_SEARCH_RETRIES',
   'RULINGS_SEARCH_BACKOFF_MS',
+  'LAW_SEARCH_BACKOFF_MS',
+  'RULINGS_LLM_BATCH_SIZE',
+  'RULINGS_LLM_MAX_CONCURRENCY',
+  'RULINGS_SEARCH_CACHE_MAX',
 ];
 
 const ENV_SIG_SECRET_VARS = [
@@ -124,7 +133,30 @@ function isSafeOwnedDir(dir, uid) {
     const st = lstatSync(dir);
     if (!st.isDirectory() || st.isSymbolicLink()) return false;
     if (typeof process.getuid === 'function' && st.uid !== uid) return false;
+    if ((st.mode & 0o002) !== 0) return false;
     accessSync(dir, constants.W_OK | constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function validateSockDir(dir, { isOverride = false, create = false } = {}) {
+  const uid = typeof process.getuid === 'function' ? process.getuid() : 'u';
+  if (existsSync(dir)) {
+    if (!isSafeOwnedDir(dir, uid)) return false;
+    if (!isOverride) {
+      try { chmodSync(dir, 0o700); } catch {}
+    }
+    return true;
+  }
+  if (!create) return false;
+  try {
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    if (!isSafeOwnedDir(dir, uid)) return false;
+    if (!isOverride) {
+      try { chmodSync(dir, 0o700); } catch {}
+    }
     return true;
   } catch {
     return false;
@@ -144,7 +176,7 @@ function resolveDefaultSockDir(repoHash) {
       } catch {}
     }
     const homeRun = join(homedir(), '.cache', 'rulings', 'run');
-    if (Buffer.byteLength(join(homeRun, `${repoHash}.sock`)) < 96) {
+    if (Buffer.byteLength(join(homeRun, `${repoHash}.9999999.ffffff.sock`)) < 96) {
       if (!existsSync(homeRun) || isSafeOwnedDir(homeRun, uid)) return homeRun;
     }
   }
@@ -155,9 +187,11 @@ export function daemonPaths(repoRoot, { sockDir = process.env.RULINGS_DAEMON_SOC
   let canonical = repoRoot;
   try { canonical = realpathSync(repoRoot); } catch {}
   const repoHash = hashHex(canonical, 16);
+  const isOverride = Boolean(sockDir);
   const dir = sockDir || resolveDefaultSockDir(repoHash);
   return {
     sockDir: dir,
+    isOverride,
     repoRoot: canonical,
     repoHash,
     sockPath: join(dir, `${repoHash}.sock`),
@@ -166,9 +200,32 @@ export function daemonPaths(repoRoot, { sockDir = process.env.RULINGS_DAEMON_SOC
   };
 }
 
+function uniqueSockPath(sockDir, repoHash) {
+  return join(sockDir, `${repoHash}.${process.pid}.${randomBytes(3).toString('hex')}.sock`);
+}
+
+function resolveMetaSock(paths, meta) {
+  if (!meta || typeof meta.sockPath !== 'string' || !meta.sockPath) return null;
+  if (resolve(dirname(meta.sockPath)) !== resolve(paths.sockDir)) return null;
+  const base = basename(meta.sockPath);
+  if (!base.startsWith(`${paths.repoHash}.`) || !base.endsWith('.sock')) return null;
+  try {
+    const st = lstatSync(meta.sockPath);
+    if (!st.isSocket() || st.isSymbolicLink()) return null;
+    if (typeof process.getuid === 'function' && st.uid !== process.getuid()) return null;
+    return meta.sockPath;
+  } catch {
+    return null;
+  }
+}
+
 export function codeStamp() {
-  let pkgVer = '0.0.0';
-  try { pkgVer = JSON.parse(readFileSync(PKG_PATH, 'utf8')).version || '0.0.0'; } catch {}
+  const hash = createHash('sha256');
+  try {
+    hash.update(readFileSync(PKG_PATH));
+  } catch {
+    hash.update('pkg:missing');
+  }
   const files = [
     'search.mjs',
     'retrieve.mjs',
@@ -176,17 +233,22 @@ export function codeStamp() {
     'rerankers.mjs',
     'search-cache.mjs',
     'search-daemon.mjs',
+    'providers.mjs',
+    'record.mjs',
+    'partials.mjs',
+    'relevance.mjs',
+    'config.mjs',
+    'rulings.mjs',
   ];
-  const parts = [pkgVer];
   for (const name of files) {
+    hash.update(`\0${name}\0`);
     try {
-      const st = statSync(join(LIB_DIR, name));
-      parts.push(`${name}:${st.mtimeMs}:${st.size}`);
+      hash.update(readFileSync(join(LIB_DIR, name)));
     } catch {
-      parts.push(`${name}:missing`);
+      hash.update('missing');
     }
   }
-  return hashHex(parts.join('|'), 16);
+  return hash.digest('hex').slice(0, 16);
 }
 
 export function envSig(env = process.env) {
@@ -219,21 +281,8 @@ function isPidAlive(pid) {
   catch (e) { return e.code === 'EPERM'; }
 }
 
-function ensureSockDir(dir) {
-  const uid = typeof process.getuid === 'function' ? process.getuid() : 'u';
-  if (existsSync(dir)) {
-    if (!isSafeOwnedDir(dir, uid)) return false;
-    try { chmodSync(dir, 0o700); } catch {}
-    return true;
-  }
-  try {
-    mkdirSync(dir, { recursive: true, mode: 0o700 });
-    if (!isSafeOwnedDir(dir, uid)) return false;
-    try { chmodSync(dir, 0o700); } catch {}
-    return true;
-  } catch {
-    return false;
-  }
+function ensureSockDir(dir, { isOverride = false } = {}) {
+  return validateSockDir(dir, { isOverride, create: true });
 }
 
 function safeUnlink(p) {
@@ -256,7 +305,21 @@ function readMeta(metaPath) {
   catch { return null; }
 }
 
-function tryAcquireStartLock(lockPath) {
+function sweepDeadSockets(sockDir, repoHash) {
+  try {
+    const prefix = `${repoHash}.`;
+    for (const name of readdirSync(sockDir)) {
+      if (!name.startsWith(prefix) || !name.endsWith('.sock')) continue;
+      const parts = name.slice(prefix.length, -5).split('.');
+      const pid = parts.length >= 1 && /^\d+$/.test(parts[0]) ? Number(parts[0]) : 0;
+      if (pid && !isPidAlive(pid)) {
+        safeUnlink(join(sockDir, name));
+      }
+    }
+  } catch {}
+}
+
+function tryAcquireStartLock(lockPath, retried = false) {
   try {
     const fd = openSync(lockPath, 'wx');
     writeSync(fd, `${process.pid}\n${Date.now()}\n`);
@@ -264,14 +327,19 @@ function tryAcquireStartLock(lockPath) {
     return 'acquired';
   } catch (e) {
     if (e.code !== 'EEXIST') return 'denied';
+    let removedStale = false;
     try {
       const raw = readFileSync(lockPath, 'utf8').trim().split('\n');
       const pid = Number(raw[0]);
       const at = Number(raw[1]) || statSync(lockPath).mtimeMs;
       if ((pid && !isPidAlive(pid)) || Date.now() - at > START_LOCK_STALE_MS) {
         safeUnlink(lockPath);
+        removedStale = true;
       }
     } catch {}
+    if (removedStale && !retried) {
+      return tryAcquireStartLock(lockPath, true);
+    }
     return 'busy';
   }
 }
@@ -280,21 +348,36 @@ function sleep(ms) {
   return new Promise((r) => setTimeout(r, ms));
 }
 
-function requestDaemon(sockPath, payload, { timeoutMs = 120_000 } = {}) {
+function requestDaemon(sockPath, payload, { timeoutMs = 120_000, expectStream = false } = {}) {
   return new Promise((resolve, reject) => {
     let settled = false;
+    let accepted = false;
     let buf = '';
     const sock = createConnection(sockPath);
+    let timer = null;
+    const resetTimer = () => {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => {
+        const err = new Error('daemon request timeout');
+        err.code = 'DAEMON_TIMEOUT';
+        err.accepted = accepted;
+        finish(err);
+      }, timeoutMs);
+      timer.unref?.();
+    };
     const finish = (err, val) => {
       if (settled) return;
       settled = true;
-      clearTimeout(timer);
+      if (timer) clearTimeout(timer);
       try { sock.destroy(); } catch {}
-      if (err) reject(err);
-      else resolve(val);
+      if (err) {
+        if (err && typeof err === 'object' && err.accepted === undefined) err.accepted = accepted;
+        reject(err);
+      } else {
+        resolve(val);
+      }
     };
-    const timer = setTimeout(() => finish(new Error('daemon request timeout')), timeoutMs);
-    timer.unref?.();
+    resetTimer();
     sock.setEncoding('utf8');
     sock.on('error', (err) => finish(err));
     sock.on('connect', () => {
@@ -302,15 +385,31 @@ function requestDaemon(sockPath, payload, { timeoutMs = 120_000 } = {}) {
     });
     sock.on('data', (chunk) => {
       buf += chunk;
-      const nl = buf.indexOf('\n');
-      if (nl >= 0) {
+      let nl;
+      while ((nl = buf.indexOf('\n')) >= 0) {
         const line = buf.slice(0, nl).trim();
+        buf = buf.slice(nl + 1);
+        if (!line) continue;
+        let msg;
         try {
-          finish(null, JSON.parse(line));
+          msg = JSON.parse(line);
         } catch (err) {
           finish(err);
+          return;
         }
-      } else if (buf.length > MAX_LINE_BYTES * 8) {
+        if (expectStream && msg?.type === 'accepted') {
+          accepted = true;
+          resetTimer();
+          continue;
+        }
+        if (expectStream && msg?.type === 'heartbeat') {
+          resetTimer();
+          continue;
+        }
+        finish(null, msg);
+        return;
+      }
+      if (buf.length > MAX_LINE_BYTES * 8) {
         finish(new Error('daemon response too large'));
       }
     });
@@ -318,9 +417,17 @@ function requestDaemon(sockPath, payload, { timeoutMs = 120_000 } = {}) {
       if (!settled) {
         const line = buf.trim();
         if (line) {
-          try { finish(null, JSON.parse(line)); return; } catch {}
+          try {
+            const msg = JSON.parse(line);
+            if (!expectStream || (msg?.type !== 'accepted' && msg?.type !== 'heartbeat')) {
+              finish(null, msg);
+              return;
+            }
+          } catch {}
         }
-        finish(new Error('daemon closed connection unexpectedly'));
+        const err = new Error('daemon closed connection unexpectedly');
+        err.accepted = accepted;
+        finish(err);
       }
     });
   });
@@ -336,22 +443,21 @@ function parseIdleMs(val, fallback = DEFAULT_DAEMON_IDLE_MS) {
 
 export function createSearchDaemonServer({
   repoRoot,
-  sockPath,
-  metaPath,
+  sockDir = undefined,
+  sockPath = undefined,
+  metaPath = undefined,
   idleMs: rawIdleMs = undefined,
   onExit = null,
 } = {}) {
   const idleMs = rawIdleMs !== undefined ? rawIdleMs : parseIdleMs(process.env.RULINGS_DAEMON_IDLE_MS);
-  const paths = daemonPaths(repoRoot);
-  const finalSock = sockPath || paths.sockPath;
+  const paths = daemonPaths(repoRoot, { sockDir });
+  const finalSock = sockPath || uniqueSockPath(paths.sockDir, paths.repoHash);
   const finalMeta = metaPath || paths.metaPath;
   const r = L.repo(paths.repoRoot);
-  const gitDirs = S.resolveGitDirs(r.root);
   const stamp = codeStamp();
   const sig = envSig(process.env);
 
   let warmIdx = null;
-  let warmFp = null;
   let syncedIdx = null;
   const embedStoreRef = { current: null };
   let embedSyncPromise = null;
@@ -359,13 +465,15 @@ export function createSearchDaemonServer({
   let idleTimer = null;
   let closing = false;
   let cleaned = false;
+  let bound = false;
+  const activeSockets = new Set();
 
   const cleanupFiles = () => {
     if (cleaned) return;
     cleaned = true;
-    safeUnlink(finalSock);
+    if (bound) safeUnlink(finalSock);
     const meta = readMeta(finalMeta);
-    if (!meta || meta.pid === process.pid) {
+    if (meta && meta.pid === process.pid && meta.sockPath === finalSock) {
       safeUnlink(finalMeta);
     }
   };
@@ -389,14 +497,11 @@ export function createSearchDaemonServer({
     idleTimer.unref?.();
   }
 
-  function ensureFreshIndex({ force = false } = {}) {
-    const fp = S.repoFingerprint(r, gitDirs);
-    if (!force && warmIdx && warmFp === fp && !fp.startsWith('no-git::')) {
-      return warmIdx;
-    }
+  function ensureFreshIndex() {
+    // Always stat files via loadIndex so in-place edits and nested dirs are caught,
+    // while unchanged records avoid JSON reloads and file reparses.
     const nextIdx = S.loadIndex(r, { current: warmIdx });
     warmIdx = nextIdx;
-    warmFp = fp;
     return nextIdx;
   }
 
@@ -419,13 +524,13 @@ export function createSearchDaemonServer({
     embedSyncPromise = p;
     p.finally(() => {
       if (embedSyncPromise === p) embedSyncPromise = null;
-    });
+    }).catch(() => {});
     return p;
   }
 
   async function warmInBackground() {
     try {
-      const idx = ensureFreshIndex({ force: true });
+      const idx = ensureFreshIndex();
       await ensureFreshStore(idx);
     } catch {}
   }
@@ -433,9 +538,24 @@ export function createSearchDaemonServer({
   const server = createServer((socket) => {
     let buf = '';
     let handled = false;
+    let clientClosed = false;
+    socket._handling = false;
+    activeSockets.add(socket);
     socket.setEncoding('utf8');
+    socket.setTimeout(IDLE_SOCKET_TIMEOUT_MS, () => {
+      if (!socket._handling) socket.destroy();
+    });
     socket.on('error', () => {});
+    socket.on('close', () => {
+      clientClosed = true;
+      activeSockets.delete(socket);
+    });
 
+    const writeLine = (obj) => {
+      if (clientClosed || socket.destroyed) return false;
+      try { socket.write(JSON.stringify(obj) + '\n'); return true; }
+      catch { return false; }
+    };
     const send = (obj) => {
       try { socket.end(JSON.stringify(obj) + '\n'); } catch {}
     };
@@ -445,12 +565,15 @@ export function createSearchDaemonServer({
       buf += chunk;
       if (buf.length > MAX_LINE_BYTES) {
         handled = true;
+        socket.setTimeout(0);
         send({ ok: false, error: 'request too large' });
         return;
       }
       const nl = buf.indexOf('\n');
       if (nl < 0) return;
       handled = true;
+      socket._handling = true;
+      socket.setTimeout(0);
       const rawLine = buf.slice(0, nl).trim();
       let req;
       try { req = JSON.parse(rawLine); }
@@ -458,85 +581,102 @@ export function createSearchDaemonServer({
         send({ ok: false, error: 'invalid json' });
         return;
       }
+      if (!req || typeof req !== 'object' || Array.isArray(req)) {
+        send({ ok: false, error: 'invalid request' });
+        return;
+      }
 
       void (async () => {
-        if (req.op === 'ping') {
-          send({
-            ok: true,
-            pid: process.pid,
-            repoRoot: r.root,
-            codeStamp: stamp,
-            envSig: sig,
-            inFlight,
-            hasIndex: warmIdx !== null,
-            hasStore: embedStoreRef.current !== null,
-          });
-          return;
-        }
-        if (req.op === 'shutdown') {
-          send({ ok: true, pid: process.pid });
-          setImmediate(() => { void shutdown(); });
-          return;
-        }
-        if (closing) {
-          send({ ok: false, code: 'CLOSING', error: 'daemon shutting down' });
-          return;
-        }
-        if (req.codeStamp && req.codeStamp !== stamp) {
-          send({ ok: false, code: 'CODE_MISMATCH', error: 'daemon code version mismatch' });
-          return;
-        }
-        if (req.envSig && req.envSig !== sig) {
-          send({ ok: false, code: 'ENV_MISMATCH', error: 'daemon environment mismatch' });
-          return;
-        }
-        if (req.op === 'warm') {
-          clearIdleTimer();
-          inFlight++;
-          send({ ok: true });
-          try {
-            await warmInBackground();
-          } finally {
-            inFlight = Math.max(0, inFlight - 1);
-            if (inFlight === 0) scheduleIdleExit();
-          }
-          return;
-        }
-        if (req.op === 'search') {
-          clearIdleTimer();
-          inFlight++;
-          try {
-            const idx = ensureFreshIndex();
-            const reqApproach = req.opts?.approach || S.defaultApproach(r);
-            if (HYBRID_APPROACHES.has(reqApproach) && !resolveExactId(idx.docs, String(req.query || ''))) {
-              try { await ensureFreshStore(idx); } catch {}
-            }
-            const res = await S.deepSearch(r, String(req.query || ''), {
-              ...(req.opts || {}),
-              idx,
-              embedStoreRef,
+        try {
+          if (req.op === 'ping') {
+            send({
+              ok: true,
+              pid: process.pid,
+              sockPath: finalSock,
+              repoRoot: r.root,
+              codeStamp: stamp,
+              envSig: sig,
+              inFlight,
+              hasIndex: warmIdx !== null,
+              hasStore: embedStoreRef.current !== null,
             });
-            send({ ok: true, result: res });
-          } catch (err) {
-            if (err?.failures) {
-              send({
-                ok: false,
-                incomplete: {
-                  message: err.message,
-                  failures: err.failures,
-                  partial: err.partial,
-                },
-              });
-            } else {
-              send({ ok: false, code: 'APP_ERROR', error: String(err?.message || err) });
-            }
-          } finally {
-            inFlight = Math.max(0, inFlight - 1);
-            if (inFlight === 0) scheduleIdleExit();
+            return;
           }
-          return;
+          if (req.op === 'shutdown') {
+            send({ ok: true, pid: process.pid });
+            setImmediate(() => { void shutdown(); });
+            return;
+          }
+          if (closing) {
+            send({ ok: false, code: 'CLOSING', error: 'daemon shutting down' });
+            return;
+          }
+          if (req.codeStamp && req.codeStamp !== stamp) {
+            send({ ok: false, code: 'CODE_MISMATCH', error: 'daemon code version mismatch' });
+            return;
+          }
+          if (req.envSig && req.envSig !== sig) {
+            send({ ok: false, code: 'ENV_MISMATCH', error: 'daemon environment mismatch' });
+            return;
+          }
+          if (req.op === 'warm') {
+            clearIdleTimer();
+            inFlight++;
+            send({ ok: true });
+            try {
+              await warmInBackground();
+            } finally {
+              inFlight = Math.max(0, inFlight - 1);
+              if (inFlight === 0) scheduleIdleExit();
+            }
+            return;
+          }
+          if (req.op === 'search') {
+            clearIdleTimer();
+            inFlight++;
+            writeLine({ type: 'accepted' });
+            const hb = setInterval(() => {
+              writeLine({ type: 'heartbeat' });
+            }, HEARTBEAT_INTERVAL_MS);
+            hb.unref?.();
+            try {
+              const idx = ensureFreshIndex();
+              const reqApproach = req.opts?.approach || S.defaultApproach(r);
+              if (HYBRID_APPROACHES.has(reqApproach) && !resolveExactId(idx.docs, String(req.query || ''))) {
+                try { await ensureFreshStore(idx); } catch {}
+              }
+              if (clientClosed) return;
+              const res = await S.deepSearch(r, String(req.query || ''), {
+                ...(req.opts || {}),
+                idx,
+                embedStoreRef,
+              });
+              send({ type: 'result', ok: true, result: res });
+            } catch (err) {
+              if (err?.failures) {
+                send({
+                  type: 'result',
+                  ok: false,
+                  incomplete: {
+                    message: err.message,
+                    failures: err.failures,
+                    partial: err.partial,
+                  },
+                });
+              } else {
+                send({ type: 'result', ok: false, code: 'APP_ERROR', error: String(err?.message || err) });
+              }
+            } finally {
+              clearInterval(hb);
+              inFlight = Math.max(0, inFlight - 1);
+              if (inFlight === 0) scheduleIdleExit();
+            }
+            return;
+          }
+          send({ ok: false, error: `unknown op: ${String(req.op)}` });
+        } catch (err) {
+          send({ ok: false, code: 'APP_ERROR', error: String(err?.message || err) });
         }
-        send({ ok: false, error: `unknown op: ${req.op}` });
       })();
     });
   });
@@ -545,12 +685,24 @@ export function createSearchDaemonServer({
     if (closing) return;
     closing = true;
     clearIdleTimer();
-    await new Promise((resolve) => {
+    const deadline = Date.now() + SHUTDOWN_DEADLINE_MS;
+    for (const s of activeSockets) {
+      if (!s._handling) {
+        try { s.destroy(); } catch {}
+      }
+    }
+    const closePromise = new Promise((resolve) => {
       try { server.close(() => resolve()); } catch { resolve(); }
     });
-    const waitStart = Date.now();
-    while (inFlight > 0 && Date.now() - waitStart < 5000) {
+    while (inFlight > 0 && Date.now() < deadline) {
       await sleep(25);
+    }
+    for (const s of activeSockets) {
+      try { s.destroy(); } catch {}
+    }
+    const remaining = Math.max(0, deadline - Date.now());
+    if (remaining > 0) {
+      await Promise.race([closePromise, sleep(remaining)]);
     }
     try { await E.disposePipelineCache(); } catch {}
     cleanupFiles();
@@ -558,10 +710,10 @@ export function createSearchDaemonServer({
   }
 
   async function start() {
-    if (!ensureSockDir(dirname(finalSock))) {
+    if (!ensureSockDir(dirname(finalSock), { isOverride: paths.isOverride })) {
       throw new Error(`unsafe or unwritable daemon socket directory: ${dirname(finalSock)}`);
     }
-    safeUnlink(finalSock);
+    if (sockPath) safeUnlink(finalSock);
     await new Promise((resolve, reject) => {
       server.once('error', reject);
       server.listen(finalSock, () => {
@@ -569,9 +721,11 @@ export function createSearchDaemonServer({
         resolve();
       });
     });
+    bound = true;
     try { chmodSync(finalSock, 0o600); } catch {}
     writeJsonAtomic(finalMeta, {
       pid: process.pid,
+      sockPath: finalSock,
       repoRoot: r.root,
       codeStamp: stamp,
       envSig: sig,
@@ -585,6 +739,7 @@ export function createSearchDaemonServer({
     start,
     shutdown,
     cleanupFiles,
+    get sockPath() { return finalSock; },
     get inFlight() { return inFlight; },
     get hasIndex() { return warmIdx !== null; },
     get hasStore() { return embedStoreRef.current !== null; },
@@ -595,81 +750,124 @@ async function pingDaemon(sockPath, timeoutMs = 400) {
   return requestDaemon(sockPath, { op: 'ping' }, { timeoutMs });
 }
 
-async function waitForExit(sockPath, pid, timeoutMs = SHUTDOWN_WAIT_MS) {
+async function waitForReady(paths, { expectedPid = null, avoidPid = null, stamp, sig, shouldAbort = () => false, timeoutMs = START_WAIT_MS } = {}) {
   const t0 = Date.now();
   while (Date.now() - t0 < timeoutMs) {
-    if ((!pid || !isPidAlive(pid)) && !existsSync(sockPath)) return true;
-    try {
-      await pingDaemon(sockPath, 150);
-    } catch {
-      if (!pid || !isPidAlive(pid)) return true;
+    if (shouldAbort()) return null;
+    const meta = readMeta(paths.metaPath);
+    const liveSock = resolveMetaSock(paths, meta);
+    if (liveSock && meta && (!avoidPid || meta.pid !== avoidPid) && (!expectedPid || meta.pid === expectedPid)) {
+      try {
+        const pong = await pingDaemon(liveSock, 250);
+        if (pong?.ok) {
+          return { pong, sockPath: liveSock };
+        }
+      } catch (err) {
+        if (err?.code === 'DAEMON_TIMEOUT' && isPidAlive(meta.pid) && meta.envSig === sig && meta.codeStamp === stamp) {
+          return { pong: { ok: true, pid: meta.pid, envSig: meta.envSig, codeStamp: meta.codeStamp }, sockPath: liveSock };
+        }
+      }
     }
-    await sleep(30);
-  }
-  return false;
-}
-
-async function waitForReady(sockPath, timeoutMs = START_WAIT_MS) {
-  const t0 = Date.now();
-  while (Date.now() - t0 < timeoutMs) {
-    try {
-      const pong = await pingDaemon(sockPath, 250);
-      if (pong?.ok) return pong;
-    } catch {}
     await sleep(40);
   }
   return null;
 }
 
-async function ensureDaemonRunning(r, paths, stamp, sig) {
-  // Fast path: already running.
+async function checkExistingDaemon(paths, stamp, sig) {
+  const meta = readMeta(paths.metaPath);
+  const liveSock = resolveMetaSock(paths, meta);
+  if (!liveSock || !meta) return { action: 'spawn' };
   try {
-    const pong = await pingDaemon(paths.sockPath, 350);
+    const pong = await pingDaemon(liveSock, 350);
     if (pong?.ok) {
-      if (pong.envSig !== sig) return { status: 'bypass' };
-      if (pong.codeStamp === stamp) return { status: 'ready' };
-      try { await requestDaemon(paths.sockPath, { op: 'shutdown' }, { timeoutMs: 400 }); } catch {}
-      await waitForExit(paths.sockPath, pong.pid);
+      if (pong.envSig !== sig) return { action: 'bypass' };
+      if (pong.codeStamp === stamp) return { action: 'ready', sockPath: liveSock };
+      try { await requestDaemon(liveSock, { op: 'shutdown' }, { timeoutMs: 400 }); } catch {}
+      return { action: 'spawn', upgradingFrom: meta.pid };
     }
-  } catch {}
+  } catch (err) {
+    if (err?.code === 'DAEMON_TIMEOUT' && isPidAlive(meta.pid)) {
+      // Healthy daemon is busy (e.g. synchronous ONNX load/inference); never replace it.
+      if (meta.envSig !== sig) return { action: 'bypass' };
+      if (meta.codeStamp === stamp) return { action: 'ready', sockPath: liveSock };
+      // Different codeStamp: ask old daemon to shut down once free and start replacement on a new unique socket.
+      try {
+        const s = createConnection(liveSock);
+        s.unref?.();
+        s.on('error', () => {});
+        s.on('connect', () => { try { s.end(JSON.stringify({ op: 'shutdown' }) + '\n'); } catch {} });
+      } catch {}
+      return { action: 'spawn', upgradingFrom: meta.pid };
+    }
+  }
+  return { action: 'spawn' };
+}
 
-  if (!ensureSockDir(paths.sockDir)) return { status: 'bypass' };
+async function ensureDaemonRunning(r, paths, stamp, sig) {
+  // Always validate socket dir ownership/safety BEFORE reading metadata or connecting to any socket.
+  if (!ensureSockDir(paths.sockDir, { isOverride: paths.isOverride })) {
+    return { status: 'bypass' };
+  }
+
+  // Fast path: already running (or busy on matching codeStamp).
+  const initial = await checkExistingDaemon(paths, stamp, sig);
+  if (initial.action === 'ready') return { status: 'ready', sockPath: initial.sockPath };
+  if (initial.action === 'bypass') return { status: 'bypass' };
+
+  if (process.env.RULINGS_DAEMON_ALLOW_TEST !== '1') {
+    const until = spawnFailUntil.get(paths.sockDir) || 0;
+    if (Date.now() < until) return { status: 'bypass' };
+  }
+
   const lockState = tryAcquireStartLock(paths.lockPath);
   if (lockState === 'denied') return { status: 'bypass' };
   if (lockState === 'acquired') {
     try {
-      // Double-check after acquiring lock.
-      try {
-        const pong = await pingDaemon(paths.sockPath, 250);
-        if (pong?.ok) {
-          if (pong.envSig !== sig) return { status: 'bypass' };
-          if (pong.codeStamp === stamp) return { status: 'ready' };
-        }
-      } catch {}
+      // Double-check after acquiring lock so we don't duplicate a live or busy daemon.
+      const recheck = await checkExistingDaemon(paths, stamp, sig);
+      if (recheck.action === 'ready') return { status: 'ready', sockPath: recheck.sockPath };
+      if (recheck.action === 'bypass') return { status: 'bypass' };
+      const avoidPid = recheck.upgradingFrom || initial.upgradingFrom || null;
 
-      const meta = readMeta(paths.metaPath);
-      if (!meta || !isPidAlive(meta.pid)) {
-        safeUnlink(paths.sockPath);
-        safeUnlink(paths.metaPath);
-      }
+      sweepDeadSockets(paths.sockDir, paths.repoHash);
 
+      let spawnErr = null;
+      let childExited = false;
       const child = spawn(
         process.execPath,
-        [SEARCHD_BIN, '--repo', r.root, '--sock', paths.sockPath, '--meta', paths.metaPath],
+        [SEARCHD_BIN, '--repo', r.root, '--sock-dir', paths.sockDir, '--meta', paths.metaPath],
         {
           detached: true,
           stdio: 'ignore',
           env: { ...process.env },
         },
       );
+      child.on('error', (err) => { spawnErr = err; });
+      child.on('exit', () => { childExited = true; });
       child.unref();
 
-      const pong = await waitForReady(paths.sockPath, START_WAIT_MS);
-      if (!pong?.ok) return { status: 'bypass' };
-      if (pong.envSig !== sig) return { status: 'bypass' };
-      if (pong.codeStamp !== stamp) return { status: 'bypass' };
-      return { status: 'ready' };
+      const ready = await waitForReady(paths, {
+        expectedPid: child.pid,
+        avoidPid,
+        stamp,
+        sig,
+        shouldAbort: () => Boolean(spawnErr || childExited),
+        timeoutMs: START_WAIT_MS,
+      });
+      if (!ready?.pong?.ok) {
+        if (process.env.RULINGS_DAEMON_ALLOW_TEST !== '1') {
+          spawnFailUntil.set(paths.sockDir, Date.now() + SPAWN_FAIL_COOLDOWN_MS);
+        }
+        return { status: 'bypass' };
+      }
+      spawnFailUntil.delete(paths.sockDir);
+      if (ready.pong.envSig !== sig) return { status: 'bypass' };
+      if (ready.pong.codeStamp !== stamp) return { status: 'bypass' };
+      return { status: 'ready', sockPath: ready.sockPath };
     } catch {
+      if (process.env.RULINGS_DAEMON_ALLOW_TEST !== '1') {
+        spawnFailUntil.set(paths.sockDir, Date.now() + SPAWN_FAIL_COOLDOWN_MS);
+      }
       return { status: 'bypass' };
     } finally {
       safeUnlink(paths.lockPath);
@@ -677,11 +875,16 @@ async function ensureDaemonRunning(r, paths, stamp, sig) {
   }
 
   // Another process is starting the daemon; wait briefly for it to become ready.
-  const pong = await waitForReady(paths.sockPath, START_WAIT_MS);
-  if (!pong?.ok || pong.envSig !== sig || pong.codeStamp !== stamp) {
+  const ready = await waitForReady(paths, {
+    avoidPid: initial.upgradingFrom || null,
+    stamp,
+    sig,
+    timeoutMs: START_WAIT_MS,
+  });
+  if (!ready?.pong?.ok || ready.pong.envSig !== sig || ready.pong.codeStamp !== stamp) {
     return { status: 'bypass' };
   }
-  return { status: 'ready' };
+  return { status: 'ready', sockPath: ready.sockPath };
 }
 
 export async function searchViaDaemonOrLocal(r, query, opts = {}) {
@@ -696,12 +899,11 @@ export async function searchViaDaemonOrLocal(r, query, opts = {}) {
     return runLocal();
   }
 
-  // In-process `ensureDaemonRunning` could see `sockPath` created by `createSearchDaemonServer` while `sockDir` came from opts.
   const paths = daemonPaths(r.root);
   const stamp = codeStamp();
   const sig = envSig(process.env);
   const state = await ensureDaemonRunning(r, paths, stamp, sig);
-  if (state.status !== 'ready') {
+  if (state.status !== 'ready' || !state.sockPath) {
     return runLocal();
   }
 
@@ -720,14 +922,39 @@ export async function searchViaDaemonOrLocal(r, query, opts = {}) {
 
   let resp;
   try {
-    resp = await requestDaemon(paths.sockPath, {
+    resp = await requestDaemon(state.sockPath, {
       op: 'search',
       query,
       opts: serializableOpts,
       codeStamp: stamp,
       envSig: sig,
-    }, { timeoutMs: 120_000 });
-  } catch {
+    }, { timeoutMs: 180_000, expectStream: true });
+  } catch (err) {
+    if (err?.accepted && approach !== 'local-hybrid') {
+      const failures = [{
+        pass: 'daemon',
+        total: 1,
+        failed: 1,
+        errors: ['search daemon disconnected after accepting request; skipped automatic retry to avoid double billing'],
+      }];
+      throw new T.SearchIncomplete(failures, {
+        query,
+        approach,
+        confirmed: false,
+        candidates: 0,
+        groups: [],
+        held: [],
+        nonBinding: [],
+        ordered: [],
+        heldIds: [],
+        directCount: 0,
+        calls: 0,
+        cost: 0,
+        ms: 0,
+        index: { docs: 0 },
+        failures,
+      });
+    }
     return runLocal();
   }
 
@@ -749,9 +976,12 @@ export function notifyDaemonWarm(r) {
   const flag = String(process.env.RULINGS_SEARCH_DAEMON ?? '').trim().toLowerCase();
   if (flag === '0' || flag === 'off' || flag === 'false') return;
   const paths = daemonPaths(r.root);
-  if (!existsSync(paths.sockPath)) return;
+  if (!validateSockDir(paths.sockDir, { isOverride: paths.isOverride, create: false })) return;
+  const meta = readMeta(paths.metaPath);
+  const liveSock = resolveMetaSock(paths, meta);
+  if (!liveSock) return;
   try {
-    const sock = createConnection(paths.sockPath);
+    const sock = createConnection(liveSock);
     sock.unref?.();
     sock.on('error', () => {});
     sock.on('connect', () => {

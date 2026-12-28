@@ -8,7 +8,7 @@ import { execFileSync } from 'node:child_process';
 import { basename, join, relative } from 'node:path';
 import { tokens as baseTokens } from './relevance.mjs';
 import { loadConfig } from './config.mjs';
-import { allRecordFiles, parseRulingFile } from './record.mjs';
+import { aliasFiles, allRecordFiles, clearAliasCache, parseRulingFile } from './record.mjs';
 import { partialQuoteLines, readPartialSupersessions } from './partials.mjs';
 import {
   cacheKey,
@@ -43,7 +43,7 @@ export function groupOf(x) {
   return 'proposal';
 }
 
-const INDEX_VERSION = 7;
+const INDEX_VERSION = 8;
 const INCREMENTAL_MAX_CHANGES = 500;
 const W = { words: 2.0, question: 1.0, options: 0.6, statement: 1.4, excerpts: 2.0 };
 function correctionFiles(r) {
@@ -82,6 +82,16 @@ function statMeta(absPaths, keyFn) {
 function sameStat(a, b) {
   return Array.isArray(a) && Array.isArray(b) && a[0] === b[0] && a[1] === b[1];
 }
+function sameMetaMap(a, b) {
+  if (!a || !b) return false;
+  const aKeys = Object.keys(a);
+  const bKeys = Object.keys(b);
+  if (aKeys.length !== bKeys.length) return false;
+  for (const k of aKeys) {
+    if (!Object.hasOwn(b, k) || !sameStat(a[k], b[k])) return false;
+  }
+  return true;
+}
 function saveIndexAtomically(r, idx) {
   const p = join(r.cache, 'search-index.json');
   mkdirSync(r.cache, { recursive: true });
@@ -93,6 +103,11 @@ function saveIndexAtomically(r, idx) {
 export function buildIndex(r, partials = readPartialSupersessions(r), { captureDate } = {}) {
   const files = allRecordFiles(r);
   const corrFiles = correctionFiles(r);
+  const aFiles = aliasFiles(r);
+  // Stat BEFORE parsing so an edit racing with buildIndex cannot stamp new (mtime, size) onto stale content.
+  const fileMeta = captureDate ? undefined : statMeta(files, (p) => relative(r.root, p));
+  const corrMeta = captureDate ? undefined : statMeta(corrFiles, (p) => basename(p, '.md'));
+  const aliasMeta = captureDate ? undefined : statMeta(aFiles, (p) => relative(r.root, p));
   const partialsByReplacement = groupPartialsByReplacement(partials);
   const docs = []; const post = new Map(); let totalLen = 0;
   for (const p of files) {
@@ -103,8 +118,8 @@ export function buildIndex(r, partials = readPartialSupersessions(r), { captureD
     totalLen += entry.doc.len;
     for (const [t, w] of entry.tf) { if (!post.has(t)) post.set(t, []); post.get(t).push([d, w]); }
   }
-  const fileMeta = captureDate ? undefined : statMeta(files, (p) => relative(r.root, p));
-  const corrMeta = captureDate ? undefined : statMeta(corrFiles, (p) => basename(p, '.md'));
+  const postObj = Object.create(null);
+  for (const [t, pl] of post) postObj[t] = pl;
   return {
     version: INDEX_VERSION,
     built: new Date().toISOString(),
@@ -113,8 +128,8 @@ export function buildIndex(r, partials = readPartialSupersessions(r), { captureD
     partials,
     avg: totalLen / Math.max(1, docs.length),
     docs,
-    post: Object.fromEntries(post),
-    ...(captureDate ? {} : { fileMeta, corrMeta }),
+    post: postObj,
+    ...(captureDate ? {} : { fileMeta, corrMeta, aliasMeta }),
   };
 }
 
@@ -124,15 +139,22 @@ export function loadIndex(r, { current = null } = {}) {
   const partials = readPartialSupersessions(r);
   const files = allRecordFiles(r);
   const corrFiles = correctionFiles(r);
-  let base = current && current.version === INDEX_VERSION && current.fileMeta && current.corrMeta ? current : null;
+  const aFiles = aliasFiles(r);
+  let base = current && current.version === INDEX_VERSION && current.fileMeta && current.corrMeta && current.aliasMeta ? current : null;
   if (!base && existsSync(p)) {
     // Another process may be writing the file, or may have died while writing it. Rebuild then.
     try {
       const parsed = JSON.parse(readFileSync(p, 'utf8'));
-      if (parsed && parsed.version === INDEX_VERSION && parsed.fileMeta && parsed.corrMeta && Array.isArray(parsed.docs) && parsed.post && typeof parsed.post === 'object') {
+      if (parsed && parsed.version === INDEX_VERSION && parsed.fileMeta && parsed.corrMeta && parsed.aliasMeta && Array.isArray(parsed.docs) && parsed.post && typeof parsed.post === 'object') {
         base = parsed;
       }
     } catch {}
+  }
+
+  const aliasMeta = statMeta(aFiles, (f) => relative(r.root, f));
+  if (base && !sameMetaMap(base.aliasMeta, aliasMeta)) {
+    clearAliasCache(r.root);
+    base = null;
   }
 
   if (base) {
@@ -141,10 +163,10 @@ export function loadIndex(r, { current = null } = {}) {
     const partialsChanged = JSON.stringify(base.partials) !== JSON.stringify(partials);
     const changedCorrNames = new Set();
     for (const [name, st] of Object.entries(corrMeta)) {
-      if (!sameStat(base.corrMeta[name], st)) changedCorrNames.add(name);
+      if (!Object.hasOwn(base.corrMeta, name) || !sameStat(base.corrMeta[name], st)) changedCorrNames.add(name);
     }
     for (const name of Object.keys(base.corrMeta)) {
-      if (!(name in corrMeta)) changedCorrNames.add(name);
+      if (!Object.hasOwn(corrMeta, name)) changedCorrNames.add(name);
     }
     const changedPartialsNames = new Set();
     if (partialsChanged) {
@@ -159,7 +181,7 @@ export function loadIndex(r, { current = null } = {}) {
 
     const removedRelPaths = [];
     for (const rel of Object.keys(base.fileMeta)) {
-      if (!(rel in fileMeta)) removedRelPaths.push(rel);
+      if (!Object.hasOwn(fileMeta, rel)) removedRelPaths.push(rel);
     }
     const changedRelPaths = [];
     const relToAbs = new Map();
@@ -168,6 +190,7 @@ export function loadIndex(r, { current = null } = {}) {
       relToAbs.set(rel, abs);
       const stem = basename(abs, '.md');
       if (
+        !Object.hasOwn(base.fileMeta, rel) ||
         !sameStat(base.fileMeta[rel], fileMeta[rel]) ||
         changedCorrNames.has(stem) ||
         (changedPartialsNames.has(stem) && abs === join(r.rulings, `${stem}.md`))
@@ -190,21 +213,31 @@ export function loadIndex(r, { current = null } = {}) {
         const oldIdx = pathToOldIdx.get(rel);
         if (oldIdx !== undefined) modifiedOldIdx.add(oldIdx);
       }
+      const parsedByRel = new Map();
       const parsedChanged = [];
       for (const rel of changedRelPaths) {
         const oldIdx = pathToOldIdx.get(rel);
         if (oldIdx !== undefined) modifiedOldIdx.add(oldIdx);
         const entry = indexDoc(r, relToAbs.get(rel), partialsByReplacement);
-        if (entry) parsedChanged.push(entry);
+        if (entry) {
+          parsedByRel.set(rel, entry);
+          parsedChanged.push(entry);
+        }
       }
+
+      const lastExistingPath = base.docs.length > 0 ? base.docs[base.docs.length - 1].path : '';
+      const strictlyAppended =
+        removedSet.size === 0 &&
+        modifiedOldIdx.size === 0 &&
+        changedRelPaths.every((rel) => rel > lastExistingPath);
 
       let docs;
       let post;
       let totalLen = 0;
-      if (removedSet.size === 0 && modifiedOldIdx.size === 0) {
-        // Pure append fast path: copy-on-write only touched posting arrays.
+      if (strictlyAppended) {
+        // Pure append fast path: copy-on-write only touched posting arrays, preserving sorted path order.
         docs = [...base.docs];
-        post = { ...base.post };
+        post = Object.assign(Object.create(null), base.post);
         const clonedTerms = new Set();
         for (const doc of docs) totalLen += doc.len;
         for (const entry of parsedChanged) {
@@ -212,7 +245,7 @@ export function loadIndex(r, { current = null } = {}) {
           docs.push(entry.doc);
           totalLen += entry.doc.len;
           for (const [t, w] of entry.tf) {
-            if (!post[t]) {
+            if (!Object.hasOwn(post, t)) {
               post[t] = [[d, w]];
               clonedTerms.add(t);
             } else {
@@ -225,17 +258,29 @@ export function loadIndex(r, { current = null } = {}) {
           }
         }
       } else {
-        // Edit/delete path: remap existing postings in RAM (zero disk reads on unchanged docs).
+        // Edit/delete/out-of-order insert path: preserve exact sorted `files` order so duplicate-alias precedence matches buildIndex.
         docs = [];
         const indexMap = new Int32Array(base.docs.length).fill(-1);
-        for (let oldIdx = 0; oldIdx < base.docs.length; oldIdx++) {
-          if (modifiedOldIdx.has(oldIdx)) continue;
-          const newIdx = docs.length;
-          indexMap[oldIdx] = newIdx;
-          docs.push(base.docs[oldIdx]);
-          totalLen += base.docs[oldIdx].len;
+        const insertedEntries = [];
+        for (const abs of files) {
+          const rel = relative(r.root, abs);
+          if (parsedByRel.has(rel)) {
+            const entry = parsedByRel.get(rel);
+            const d = docs.length;
+            docs.push(entry.doc);
+            totalLen += entry.doc.len;
+            insertedEntries.push([d, entry]);
+          } else {
+            const oldIdx = pathToOldIdx.get(rel);
+            if (oldIdx !== undefined && !modifiedOldIdx.has(oldIdx)) {
+              const d = docs.length;
+              indexMap[oldIdx] = d;
+              docs.push(base.docs[oldIdx]);
+              totalLen += base.docs[oldIdx].len;
+            }
+          }
         }
-        post = {};
+        post = Object.create(null);
         for (const [term, pl] of Object.entries(base.post)) {
           const nextPl = [];
           for (let i = 0; i < pl.length; i++) {
@@ -245,12 +290,9 @@ export function loadIndex(r, { current = null } = {}) {
           }
           if (nextPl.length) post[term] = nextPl;
         }
-        for (const entry of parsedChanged) {
-          const d = docs.length;
-          docs.push(entry.doc);
-          totalLen += entry.doc.len;
+        for (const [d, entry] of insertedEntries) {
           for (const [t, w] of entry.tf) {
-            if (!post[t]) post[t] = [];
+            if (!Object.hasOwn(post, t)) post[t] = [];
             post[t].push([d, w]);
           }
         }
@@ -267,6 +309,7 @@ export function loadIndex(r, { current = null } = {}) {
         post,
         fileMeta,
         corrMeta,
+        aliasMeta,
       };
       saveIndexAtomically(r, updated);
       return updated;
@@ -349,7 +392,8 @@ export function bm25(idx, query, { k1 = 1.2, b = 0.75, limit = 60 } = {}) {
   const q = [...new Set(tokens(query))];
   const score = new Map();
   for (const t of q) {
-    const pl = idx.post[t]; if (!pl) continue;
+    const pl = Object.hasOwn(idx.post, t) ? idx.post[t] : null;
+    if (!Array.isArray(pl)) continue;
     const idf = Math.log(1 + (idx.n - pl.length + 0.5) / (pl.length + 0.5));
     for (const [d, f] of pl) {
       const len = idx.docs[d].len;
@@ -583,6 +627,15 @@ export async function deepSearch(r, query, opts = {}) {
   let stage0Result = null;
   let llmCalls = 0;
   let llmCost = 0;
+  let jevUsage = { calls: 0, inputTokens: 0, cost: 0 };
+  let hasJevUsage = false;
+  const addJevUsage = (u) => {
+    if (!u) return;
+    hasJevUsage = true;
+    jevUsage.calls += u.calls || 0;
+    jevUsage.inputTokens += u.inputTokens || 0;
+    jevUsage.cost += u.cost || 0;
+  };
 
   if (hybrid) {
     const E = await import('./embed.mjs');
@@ -639,6 +692,7 @@ export async function deepSearch(r, query, opts = {}) {
     for (const res of results) {
       res.ids.forEach((x) => found.add(x));
       for (const s of res.scores || []) scoreMap.set(s.id, Math.max(scoreMap.get(s.id) ?? -1, s.p));
+      if (res.usage) addJevUsage(res.usage);
       if (res.failure?.failed) failures.push(res.failure);
     }
     ids = [...found];
@@ -682,8 +736,10 @@ export async function deepSearch(r, query, opts = {}) {
       llmCost += result.cost || 0;
     } else if (hybrid) {
       result = await T.rankHybridCandidates(idx, query, rankDocs, ledgerPath, { heldDocs, perRequest, parallelPasses });
+      addJevUsage(result.usage);
     } else {
       result = await T.rankCandidates(idx, query, rankDocs, ledgerPath);
+      addJevUsage(result.usage);
     }
     if (result.failure) failures.push(result.failure);
     else {
@@ -729,8 +785,8 @@ export async function deepSearch(r, query, opts = {}) {
       out.calls = llmCalls;
       out.cost = +llmCost.toFixed(6);
     } else {
-      out.calls = T.jevLedger.requests - requests;
-      out.cost = (T.jevLedger.input_tokens - tokens) * 0.042e-6;
+      out.calls = hasJevUsage ? jevUsage.calls : (T.jevLedger.requests - requests);
+      out.cost = hasJevUsage ? jevUsage.cost : ((T.jevLedger.input_tokens - tokens) * 0.042e-6);
     }
     if (stage0Info) out.stage0 = stage0Info;
   }
