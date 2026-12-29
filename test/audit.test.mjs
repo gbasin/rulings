@@ -130,6 +130,12 @@ test('gold-doc scan labels historical wording and can read origin/main without u
     { path: 'current.md', line: 5, id: 'r-20260112-abcdef', status: 'withdrawn', context: 'historical wording' },
   ]);
 
+  // Forced color would put escape codes in the paths that git grep lists.
+  git(gold, 'config', 'color.ui', 'always');
+  const withColor = run(repo, 'audit', '--json', '--gold-repo', gold);
+  assert.equal(withColor.status, 0, withColor.stderr);
+  assert.deepEqual(JSON.parse(withColor.stdout).goldDocs, docs);
+
   const fromRoot = run(repo, 'audit', '--json', '--gold-root', gold);
   assert.equal(fromRoot.status, 0, fromRoot.stderr);
   assert.deepEqual(JSON.parse(fromRoot.stdout).goldDocs, { source: { root: gold, revision: null }, references: [] });
