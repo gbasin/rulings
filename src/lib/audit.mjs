@@ -61,7 +61,7 @@ function scanGoldDocs({ goldRoot, goldRepo }, statuses) {
   function gitGoldCandidates() {
     if (!revision) return markdownFiles(root);
     try {
-      return git(['grep', '-l', '-z', '-F', '-e', 'status: gold', revision, '--', '*.md'])
+      return git(['grep', '--no-color', '--full-name', '--no-recurse-submodules', '-l', '-z', '-F', '-e', 'status: gold', revision, '--', '*.md'])
         .split('\0').filter(Boolean).map((item) => item.slice(revision.length + 1));
     } catch (err) {
       if (err.status === 1 && !err.stderr) return [];

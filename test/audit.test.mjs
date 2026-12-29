@@ -130,7 +130,45 @@ test('gold-doc scan labels historical wording and can read origin/main without u
     { path: 'current.md', line: 5, id: 'r-20260112-abcdef', status: 'withdrawn', context: 'historical wording' },
   ]);
 
+  // Forced color puts escape codes in the paths that git grep lists, which hid every reference.
+  git(gold, 'config', 'color.ui', 'always');
+  const withColor = run(repo, 'audit', '--json', '--gold-repo', gold);
+  assert.equal(withColor.status, 0, withColor.stderr);
+  assert.deepEqual(JSON.parse(withColor.stdout).goldDocs, docs);
+
   const fromRoot = run(repo, 'audit', '--json', '--gold-root', gold);
   assert.equal(fromRoot.status, 0, fromRoot.stderr);
   assert.deepEqual(JSON.parse(fromRoot.stdout).goldDocs, { source: { root: gold, revision: null }, references: [] });
+});
+
+test('gold-doc scan reads a subdirectory and skips submodules', (t) => {
+  const repo = tempDir(t);
+  mkdirSync(join(repo, 'rulings'));
+  ruling(repo, 'r-20260112-abcdef', 'withdrawn');
+  const doc = '---\nstatus: gold\n---\nSee r-20260112-abcdef.\n';
+
+  const other = tempDir(t);
+  init(other);
+  writeFileSync(join(other, 'theirs.md'), doc);
+  git(other, 'add', '.');
+  git(other, 'commit', '-qm', 'docs');
+
+  const gold = tempDir(t);
+  init(gold);
+  mkdirSync(join(gold, 'docs'));
+  writeFileSync(join(gold, 'docs', 'in.md'), doc);
+  writeFileSync(join(gold, 'out.md'), doc);
+  git(gold, '-c', 'protocol.file.allow=always', 'submodule', '--quiet', 'add', other, 'sub');
+  git(gold, 'add', '.');
+  git(gold, 'commit', '-qm', 'docs');
+  git(gold, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
+  git(gold, 'config', 'submodule.recurse', 'true');
+
+  const paths = (dir) => {
+    const result = run(repo, 'audit', '--json', '--gold-repo', dir);
+    assert.equal(result.status, 0, result.stderr);
+    return JSON.parse(result.stdout).goldDocs.references.map((reference) => reference.path);
+  };
+  assert.deepEqual(paths(gold), ['docs/in.md', 'out.md']);
+  assert.deepEqual(paths(join(gold, 'docs')), ['docs/in.md']);
 });
