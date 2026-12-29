@@ -61,6 +61,7 @@ export function splitRuling(src) {
 }
 
 export const isBinding = (status) => status === 'in force' || status === 'conditional';
+export const isRetired = (status) => /^(?:superseded|withdrawn)\b/.test(status || '');
 export const supersessionTarget = (status) => status?.match(/^superseded by ([\w.-]+)$/)?.[1];
 
 export function followSupersession(id, statusFor) {
@@ -82,7 +83,7 @@ export function supersessionError({ kind, chain, target }) {
   return null;
 }
 
-function readStatus(r, id) {
+export function readStatus(r, id) {
   const path = join(r.rulings, `${id}.md`);
   if (!existsSync(path)) return undefined;
   return splitRuling(readFileSync(path, 'utf8')).header.split('\n')[0].slice('status: '.length);

@@ -8,6 +8,7 @@ export * as providers from './lib/providers.mjs';
 export * as gate from './lib/gate.mjs';
 export * as config from './lib/config.mjs';
 export * as audit from './lib/audit.mjs';
+export * as citations from './lib/citations.mjs';
 export * as partials from './lib/partials.mjs';
 export * as captureReview from './lib/capture-review.mjs';
 export * as captureRank from './lib/capture-rank.mjs';

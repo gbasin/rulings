@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { readdirSync, readFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { allRecordFiles, looksLikeOneTimeApproval, parseRulingFile } from './record.mjs';
+import { byWeight, describeStatus, retiredCitations } from './citations.mjs';
 import { followSupersession, isBinding, proposalFiles, supersessionTarget } from './rulings.mjs';
 
 const CANONICAL_REF = /\b(r-\d{8}-[0-9a-f]{6})\b|\brulings\/([\w.-]+)\.md\b/g;
@@ -78,6 +79,7 @@ export function audit(repo, options = {}) {
   const holds = [];
   const conflicts = [];
   const possibleOneTime = [];
+  const citations = [];
   for (const ruling of rulings) {
     const { name: id, status, flags } = ruling;
     if (supersessionTarget(status)) {
@@ -93,12 +95,14 @@ export function audit(repo, options = {}) {
     const conflictFlags = flags.filter((flag) => /^(?:in-conflict|possible-conflict(?:-q\d+)?|partly-superseded(?:-q\d+)?)$/.test(flag));
     if (conflictFlags.length) conflicts.push({ id, status, flags: conflictFlags });
     if (isBinding(status) && looksLikeOneTimeApproval(ruling)) possibleOneTime.push({ id, status });
+    const cites = retiredCitations(id, ruling.src, statusFor);
+    if (cites.length) citations.push({ id, cites });
   }
-  return { rulingCount: rulings.length, supersession, holds, conflicts, possibleOneTime, goldDocs: scanGoldDocs(options, statuses) };
+  return { rulingCount: rulings.length, supersession, holds, conflicts, possibleOneTime, citations: citations.sort(byWeight), goldDocs: scanGoldDocs(options, statuses) };
 }
 
 export function formatAudit(report) {
-  const { rulingCount, supersession, holds, conflicts, possibleOneTime, goldDocs } = report;
+  const { rulingCount, supersession, holds, conflicts, possibleOneTime, citations, goldDocs } = report;
   return [
     `Audited ${rulingCount} rulings. Findings are advisory.`,
     `${supersession.length} supersession findings`,
@@ -109,6 +113,8 @@ export function formatAudit(report) {
     ...conflicts.map(({ id, status, flags }) => `  ${id} (${status}): ${flags.join(', ')}`),
     `${possibleOneTime.length} possible one-time approvals`,
     ...possibleOneTime.map(({ id }) => `  ${id}`),
+    `${citations.length} rulings in force that cite a ruling no longer in force`,
+    ...citations.flatMap(({ id, cites }) => cites.map((c) => `  ${id} cites ${c.id} (${describeStatus(c)}) in ${c.section}`)),
     goldDocs.source ? `${goldDocs.references.length} gold-doc references to review (${goldDocs.source.revision ?? goldDocs.source.root})` : 'Gold docs were skipped. Pass --gold-repo or --gold-root to scan them.',
     ...goldDocs.references.map(({ path, line, id, status, context }) => `  ${path}:${line}: ${id} (${status}, ${context})`),
   ].join('\n');
