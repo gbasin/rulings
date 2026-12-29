@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.6.0](https://github.com/gbasin/rulings/compare/v0.5.0...v0.6.0) (2026-12-29)
+
+
+### Features
+
+* point out rulings in force that cite one no longer in force ([#26](https://github.com/gbasin/rulings/issues/26)) ([f41a30e](https://github.com/gbasin/rulings/commit/f41a30e7be3ac49da37ba35518d05a67382cd4aa))
+
+
+### Bug Fixes
+
+* de-flake MCP concurrency test, lengthen upgrade drain, and pass repo root to parseRulingFile ([#24](https://github.com/gbasin/rulings/issues/24)) ([42a5398](https://github.com/gbasin/rulings/commit/42a53987090bd4a279cdf5fe935f47b74098b900))
+
 ## [0.5.0](https://github.com/gbasin/rulings/compare/v0.4.0...v0.5.0) (2026-12-28)
 
 
