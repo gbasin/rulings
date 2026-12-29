@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.1](https://github.com/gbasin/rulings/compare/v0.6.0...v0.6.1) (2026-12-29)
+
+
+### Bug Fixes
+
+* find every gold doc in audit, whatever the git config or subdirectory ([#27](https://github.com/gbasin/rulings/issues/27)) ([6b21d36](https://github.com/gbasin/rulings/commit/6b21d3616d55c781b64f4e8977920987cb3df144))
+
 ## [0.6.0](https://github.com/gbasin/rulings/compare/v0.5.0...v0.6.0) (2026-12-29)
 
 
