@@ -204,7 +204,7 @@ export function parseRulingFile(path, opts = {}) {
   aliases.push(...laterAliases(path, explicitRoot));
   const regKey = (field('id').match(/entry (\S+)/) || [])[1] || null;
   const date = field('date').slice(0, 10) || (src.match(/Ruled (\d{4}-\d{2}-\d{2})/) || [])[1] || '';
-  return { name, path, status, disposition, isNew, words, question, fullQuestion: quotes(qsec) || question, options, pickedOption, correctionSummary, statement, flags, topic, aliases, regKey, date, decider: field('decider') || null, kind: field('kind') };
+  return { name, path, status, disposition, isNew, words, question, fullQuestion: quotes(qsec) || question, options, pickedOption, correctionSummary, statement, flags, topic, aliases, regKey, date, decider: field('decider') || null, kind: field('kind'), src };
 }
 
 export function allRecordFiles(r) {

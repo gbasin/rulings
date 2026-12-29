@@ -28,7 +28,7 @@ approval_mode = "approve"
 | `rulings_record` | Record a binding ruling |
 | `rulings_lean` | File a non-binding preference or open question under `proposals/` |
 | `rulings_status` | Change a ruling's status, for example `superseded by <id>` |
-| `rulings_audit` | Report supersession chains, holds, conflicts and likely one-time approvals |
+| `rulings_audit` | Report supersession chains, holds, conflicts, likely one-time approvals and rulings that cite one no longer in force |
 
 `rulings mcp` starts the same server as `rulings-mcp`, for clients that run the package's default command.
 

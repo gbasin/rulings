@@ -10,6 +10,7 @@ import { notifyDaemonWarm, searchViaDaemonOrLocal } from './search-daemon.mjs';
 import { readPartialSupersessions } from './partials.mjs';
 import { captureReviewData } from './capture-review.mjs';
 import { audit } from './audit.mjs';
+import { citationNotice, citingReview } from './citations.mjs';
 
 const PKG_VERSION = (() => {
   try {
@@ -40,7 +41,7 @@ export const TOOL_DEFINITIONS = [
   },
   {
     name: 'rulings_show',
-    description: 'Read a single ruling or proposal by canonical ID or alias, including any linked capture correction and partial-supersession excerpts.',
+    description: 'Read a single ruling or proposal by canonical ID or alias, including any linked capture correction, partial-supersession excerpts, and a notice when it cites a ruling no longer in force.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -52,7 +53,7 @@ export const TOOL_DEFINITIONS = [
   },
   {
     name: 'rulings_record',
-    description: 'Record a binding ruling straight to the decisions repository. Enforces verbatim words, exact question, provenance pointers, and the one-time approval guard. Returns structured captureReview leads so potential supersessions are reviewed immediately.',
+    description: 'Record a binding ruling straight to the decisions repository. Enforces verbatim words, exact question, provenance pointers, and the one-time approval guard. Returns structured captureReview leads so potential supersessions are reviewed immediately, and citingReview when rulings in force cite one this supersedes.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -147,7 +148,7 @@ export const TOOL_DEFINITIONS = [
   },
   {
     name: 'rulings_audit',
-    description: 'Run deterministic maintenance audit on rulings (supersession chains, holds, conflict flags, possible one-time approvals, and optional stale gold-doc references).',
+    description: 'Run deterministic maintenance audit on rulings (supersession chains, holds, conflict flags, possible one-time approvals, rulings in force that cite retired ones, and optional stale gold-doc references).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -347,7 +348,7 @@ export function createMcpServer({
       ...lines.map((excerpt) => `> ${excerpt}`),
     ].join('\n\n'));
     return {
-      text: [original, corrected, ...excerpts].filter(Boolean).map((part) => part.trimEnd()).join('\n\n---\n\n'),
+      text: [original, corrected, ...excerpts, citationNotice(r, id, original)].filter(Boolean).map((part) => part.trimEnd()).join('\n\n---\n\n'),
     };
   }
 
@@ -451,12 +452,14 @@ export function createMcpServer({
       reviewData = { error: error.message, leads: [] };
     }
 
+    const citing = citingReview(r, targetIds);
     return {
       text: JSON.stringify({
         id,
         path: relative(r.root, path),
         superseded: targetIds,
         pushed,
+        ...(citing ? { citingReview: citing } : {}),
         captureReview: reviewData,
       }, null, 2),
     };
@@ -555,8 +558,9 @@ export function createMcpServer({
 
     invalidateIndex();
     notifyDaemonWarm(r);
+    const citing = citingReview(r, L.isRetired(status) ? [id] : []);
     return {
-      text: JSON.stringify({ id, status, outcome }, null, 2),
+      text: JSON.stringify({ id, status, outcome, ...(citing ? { citingReview: citing } : {}) }, null, 2),
     };
   }
 

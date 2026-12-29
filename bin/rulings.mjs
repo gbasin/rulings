@@ -272,18 +272,22 @@ try {
           reviewError = error;
         }
       }
+      const { citingReview, formatCitingReview } = await import('../src/lib/citations.mjs');
+      const citing = citingReview(r, targetIds);
       if (json) {
         out(JSON.stringify({
           id,
           path: relPath,
           superseded: targetIds,
           pushed,
+          ...(citing ? { citingReview: citing } : {}),
           captureReview: reviewError ? { error: reviewError.message, leads: [] } : reviewData,
         }, null, 2));
         break;
       }
       const supNote = targetIds.length ? ` (superseded ${targetIds.join(', ')})` : '';
       out(`${cmd === 'lean' ? 'lean' : 'ruling'} ${id} recorded at ${relPath}${supNote}, committed, ${pushed}`);
+      if (citing) console.error(formatCitingReview(citing));
       if (reviewError) {
         console.error(`Ruling recorded. Local review unavailable: ${reviewError.message}`);
       } else if (reviewData?.leads.length) {
@@ -411,7 +415,8 @@ try {
         `## Partial supersession: ${source} → ${replacement} (${active ? 'active' : 'historical'})`,
         ...excerpts.map((excerpt) => `> ${excerpt}`),
       ].join('\n\n'));
-      out([original, corrected, ...excerpts].filter(Boolean).map((part) => part.trimEnd()).join('\n\n---\n\n'));
+      const { citationNotice } = await import('../src/lib/citations.mjs');
+      out([original, corrected, ...excerpts, citationNotice(r, id, original)].filter(Boolean).map((part) => part.trimEnd()).join('\n\n---\n\n'));
       break;
     }
     case 'status': {
@@ -438,6 +443,11 @@ try {
       });
       notifyDaemonWarm(r);
       out(`ruling ${id}: ${status}, ${outcome}`);
+      if (L.isRetired(status)) {
+        const { citingReview, formatCitingReview } = await import('../src/lib/citations.mjs');
+        const citing = formatCitingReview(citingReview(r, [id]));
+        if (citing) console.error(citing);
+      }
       break;
     }
     case 'audit': {
