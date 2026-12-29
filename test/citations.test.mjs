@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { citingReview, retiredCitations } from '../src/lib/citations.mjs';
+import { renderRecord } from '../src/lib/record.mjs';
 import { createMcpServer } from '../src/lib/mcp-core.mjs';
 
 const tool = fileURLToPath(new URL('../bin/rulings.mjs', import.meta.url));
@@ -45,17 +46,57 @@ test('a citation reports the current replacement at the end of the chain', () =>
 test('citations that need no review are left out', () => {
   const gone = { [A]: `superseded by ${B}`, [B]: 'in force' };
   assert.deepEqual(cite(`## Note\n\nFollows ${A}.`, { [A]: 'in force' }), [], 'cited ruling in force');
-  assert.deepEqual(cite(`## Note\n\nFollows ${A}; see also ${B}.`, gone), [], 'names the replacement');
   assert.deepEqual(cite(`## Note\n\nReplaces ${A}.`, { [A]: `superseded by ${D}`, [D]: 'in force' }), [], 'is the replacement');
   assert.deepEqual(cite(`## Options shown\n\n- Keep ${A}\n- Drop it **(picked)**`, gone), [], 'option nobody picked');
   assert.deepEqual(cite(`## Note\n\nFollows ${A}.`, gone, 'withdrawn'), [], 'citing ruling is itself retired');
   assert.deepEqual(cite(`## Note\n\nSee ${A}-draft and p-${A}.`, gone), [], 'a longer id is a different id');
+  assert.deepEqual(cite('## Note\n\nFollows ADR-1.2.', { 'ADR-1': 'withdrawn' }), [], 'a dotted id is a different id');
+  assert.deepEqual(cite(`## Record\n\n- supersedes: ${A}\n- related-existing: ${A}`, gone), [], 'fields the importer derived');
 });
 
 test('a picked option, a withdrawn ruling and a disclaimer still count, and the strongest section wins', () => {
   assert.equal(cite(`## Options shown\n\n- Extend ${A} **(picked)**`, { [A]: 'withdrawn' })[0].current, null);
   assert.equal(cite(`## Note\n\nDoes not claim to supersede ${A}.`, { [A]: 'withdrawn' }).length, 1);
   assert.equal(cite(`## Record\n\n- bears-on: ${A}\n\n## Reading (x)\n\nExtends ${A}.`, { [A]: 'withdrawn' })[0].section, 'Reading');
+});
+
+test('a ruling that also names the replacement still counts, because the cited ruling may have been retired later', () => {
+  assert.equal(cite(`## Note\n\nExtends ${A}; unlike ${B}.`, { [A]: `superseded by ${B}`, [B]: 'in force' })[0].current, B);
+});
+
+test('a replacement that does not bind is not offered as current', () => {
+  assert.equal(cite(`## Note\n\nFollows ${A}.`, { [A]: `superseded by ${B}`, [B]: 'withdrawn' })[0].current, null);
+});
+
+test('options over several lines are judged as a whole, in both ruling formats', () => {
+  const retired = { [A]: 'withdrawn', [B]: 'withdrawn' };
+  const rec = { ...record, kind: 'picked', words: 'Extend', options: [{ label: 'Extend', description: `builds on ${A}\nand keeps it`, picked: true }, { label: 'Drop', description: `forget it\nand ${B} too` }] };
+  assert.deepEqual(retiredCitations(D, renderRecord(D, rec), (id) => retired[id]).map((c) => c.id), [A]);
+  const older = `## Question\n\n> Which?\n\n- Keep: as in\n${B}\n- Extend: as in\n${A} (picked)\n\nAsked again after ${C}.`;
+  assert.deepEqual(cite(older, { ...retired, [C]: 'withdrawn' }).map((c) => c.id).sort(), [A, C]);
+  const lastRejected = `## Question\n\n- Keep: as in\n${B}\n\nAsked again after ${C}.`;
+  assert.deepEqual(cite(lastRejected, { ...retired, [C]: 'withdrawn' }).map((c) => c.id), [C]);
+  assert.equal(cite(`## Reading (x)\n\n## Options considered\n\n- Builds on ${A}`, retired).length, 1);
+});
+
+test('the lookup covers only the retired ids, sorts by weight, and ignores user git settings, in a ledger inside a larger repo', (t) => {
+  const E = 'r-20260105-eeeeee';
+  const outer = ledger(t, {});
+  const root = join(outer, 'decisions');
+  mkdirSync(join(root, 'rulings', 'nested'), { recursive: true });
+  const put = (path, text) => writeFileSync(join(root, 'rulings', path), text);
+  put(`${A}.md`, doc('withdrawn', 'x'));
+  put(`${B}.md`, doc('withdrawn', 'x'));
+  put(`nested/${C}.md`, doc('in force', `## Reading (x)\n\nExtends ${A} and ${B}.`));
+  put(`${D}.md`, doc('in force', `## Reading (x)\n\nExtends ${A}.`));
+  put(`${E}.md`, doc('in force', `## Record\n\n- bears-on: ${A}`));
+  git(outer, 'add', '.');
+  git(outer, 'commit', '-qm', 'ledger');
+  git(outer, 'config', 'color.ui', 'always');
+  git(outer, 'config', 'grep.fullName', 'true');
+  const review = citingReview({ root, rulings: join(root, 'rulings') }, [A]);
+  assert.equal(review.error, undefined);
+  assert.deepEqual(review.rulings.map(({ id, cites }) => [id, cites.map((c) => c.id)]), [[D, [A]], [C, [A]], [E, [A]]]);
 });
 
 test('cyclic, missing and malformed targets do not throw', (t) => {

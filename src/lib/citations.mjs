@@ -6,10 +6,10 @@ import { readFileSync } from 'node:fs';
 import { basename, join, relative } from 'node:path';
 import { followSupersession, isBinding, isRetired, readStatus } from './rulings.mjs';
 
-// Ids need a hyphen: a bare number such as 74 is too often just a number.
-const ID = /(?<![\w-])\w+(?:-\w+)+(?![\w-])/g;
+// Ids need a hyphen: a bare number such as 74 is too often just a number. ADR-1.2 is not a citation of ADR-1.
+const ID = /(?<![\w-])\w+(?:-\w+)+(?![\w-]|\.\d)/g;
 // Where a citation carries the most meaning, first. Anything else (questions, imported sections) sits between.
-const RANK = [/^(?:His )?[Ww]ords/, /^Reading/, /^Options/, /^Note/];
+const RANK = [/^(?:His )?[Ww]ords/, /^Reading/, /^Options shown/, /^Note/];
 const rankOf = (section) => { if (section === 'Record') return 9; const i = RANK.findIndex((re) => re.test(section)); return i < 0 ? 5 : i; };
 
 function excerptAround(line, index, id) {
@@ -18,19 +18,32 @@ function excerptAround(line, index, id) {
   return `${start ? '…' : ''}${line.slice(start, end).trim()}${end < line.length ? '…' : ''}`;
 }
 
-// The retired rulings that `src` (ruling `id`) cites. Leaves out rulings that `id` itself replaced, rulings whose
-// current replacement is also named in the text (the author already knew), and options nobody picked.
+// The line after the option that starts at `start`. An option's text may run over several lines, with the
+// "(picked)" mark on the last one. In the older format, options sit in the Question section and end at a blank line.
+function optionEnd(lines, start, section) {
+  let end = start + 1;
+  while (end < lines.length && !/^(?:- |## )/.test(lines[end]) && !(section === 'Question' && !lines[end])) end++;
+  return end;
+}
+
+// The retired rulings that `src` (ruling `id`) cites. Leaves out rulings that `id` itself replaced and options
+// nobody picked. A ruling that also names the replacement still counts: it may have been written before the
+// cited ruling was retired.
 export function retiredCitations(id, src, statusFor) {
   const header = src.match(/^---\nstatus: ([^\n]*)\n[\s\S]*?---\n/);
   if (!header || !isBinding(header[1])) return [];
   const body = src.slice(header[0].length);
-  const named = new Set(body.match(ID) || []);
   const found = new Map();
+  const lines = body.split('\n');
   let section = '';
-  for (const line of body.split('\n')) {
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
     if (line.startsWith('## ')) { section = line.slice(3).replace(/ \(.*$/, '').trim(); continue; }
     if (/^- (?:supersedes|superseded-by|related-existing): /.test(line)) continue;
-    if (/^(?:Options|Question$)/.test(section) && line.startsWith('- ') && !line.includes('(picked)')) continue;
+    if (/^(?:Options shown|Question)$/.test(section) && line.startsWith('- ')) {
+      const end = optionEnd(lines, i, section);
+      if (!lines.slice(i, end).some((l) => l.includes('(picked)'))) { i = end - 1; continue; }
+    }
     for (const { 0: cited, index } of line.matchAll(ID)) {
       if (cited === id) continue;
       const previous = found.get(cited);
@@ -40,7 +53,6 @@ export function retiredCitations(id, src, statusFor) {
       const trace = followSupersession(cited, statusFor);
       if (trace.chain.includes(id)) continue;
       const current = trace.kind === 'terminal' && trace.target !== cited && isBinding(trace.status) ? trace.target : null;
-      if (current && named.has(current)) continue;
       found.set(cited, { id: cited, status, current, section, excerpt: excerptAround(line, index, cited) });
     }
   }
@@ -53,11 +65,12 @@ export function retiredCitationsIn(r, id, src) {
 }
 
 // For rulings just retired: `git grep` finds the few files naming them, and only those are parsed.
+// The two --no- flags undo user git settings that would change the paths it prints.
 export function citingRulings(r, ids) {
   if (!ids.length) return [];
   let paths;
   try {
-    paths = execFileSync('git', ['-C', r.root, 'grep', '-l', '-z', '-F', ...ids.flatMap((id) => ['-e', id]), '--', relative(r.root, r.rulings)],
+    paths = execFileSync('git', ['-C', r.root, 'grep', '--no-color', '--no-full-name', '-l', '-z', '-F', ...ids.flatMap((id) => ['-e', id]), '--', relative(r.root, r.rulings)],
       { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] }).split('\0').filter((p) => p.endsWith('.md'));
   } catch (err) {
     if (err.status === 1 && !err.stderr) return []; // no match

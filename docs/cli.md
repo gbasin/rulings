@@ -93,7 +93,7 @@ Record a new ruling with `--supersedes <id>`. `rulings` commits the new decision
 
 Other rulings may cite the one you replaced. If any that are still in force do, `record` and `status` list them so your agent can ask you whether they still hold. `rulings show` prints a notice on a ruling that cites one no longer in force, and `rulings audit` lists them all. Nothing changes status on its own.
 
-This works from ruling ids written in the text. It can't find a ruling that depends on another without naming it.
+This works from ruling ids written in the text, such as `r-20260108-d28d23`. It skips ids that are only a number, and it can't find a ruling that depends on another without naming it.
 
 ### When you haven't decided yet
 
