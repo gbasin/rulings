@@ -107,6 +107,16 @@ export function formatCitingReview(review) {
   return [review.instructions, ...review.rulings.flatMap(({ id, cites }) => cites.map((c) => `${id} cites ${c.id} in ${c.section}: ${c.excerpt}`))].join('\n');
 }
 
+// One-line summary for stderr in --json mode so batch CLI callers that inspect stderr or pipe stdout still see it.
+export function formatCitingReviewSummary(review) {
+  if (!review) return '';
+  if (review.error) return `citingReview: could not be checked (${review.error})`;
+  const total = review.rulings.length;
+  const shown = review.rulings.slice(0, 5).map(({ id, cites }) => `${id} (cites ${cites[0].id} in ${cites[0].section})`);
+  const more = total > shown.length ? `, +${total - shown.length} more` : '';
+  return `citingReview: ${total} ruling${total === 1 ? '' : 's'} in force cite${total === 1 ? 's' : ''} a retired ruling: ${shown.join(', ')}${more}. Read with show <id>.`;
+}
+
 // Appended to a ruling when it is shown, so the reader learns of it before relying on the text.
 export function citationNotice(r, id, src) {
   const cites = retiredCitationsIn(r, id, src);
@@ -116,4 +126,34 @@ export function citationNotice(r, id, src) {
     cites.map((c) => `- ${c.id} (${describeStatus(c)}), cited in ${c.section}: ${c.excerpt}`).join('\n'),
     'This ruling is still in force. Read what replaced the cited ruling before relying on the part that cites it, and ask if it is unclear whether that part still holds.',
   ].join('\n\n');
+}
+
+// Place computed advisories (partial-supersession excerpts and retired-citation notice) right before the first
+// section heading so truncating CLI pipes (head/sed/cut) keep them, while leaving frontmatter at line 1 and
+// full capture corrections at the bottom.
+export function formatShow(original, { corrected = null, excerpts = [], notice = null } = {}) {
+  const top = [...excerpts, notice].filter(Boolean).map((part) => part.trimEnd()).join('\n\n');
+  let primary = original.trimEnd();
+  if (top) {
+    const fm = original.match(/^---\n[\s\S]*?\n---\n/);
+    if (fm) {
+      const header = fm[0];
+      const body = original.slice(header.length);
+      const heading = body.match(/(?:^|\n)## /);
+      if (heading) {
+        const cut = heading.index + (heading[0].startsWith('\n') ? 1 : 0);
+        const preamble = body.slice(0, cut).trimEnd();
+        const sections = body.slice(cut).trimEnd();
+        primary = preamble
+          ? `${header}${preamble}\n\n${top}\n\n---\n\n${sections}`
+          : `${header}\n${top}\n\n---\n\n${sections}`;
+      } else {
+        const trimmedBody = body.trimEnd();
+        primary = trimmedBody ? `${header}${trimmedBody}\n\n---\n\n${top}` : `${header}\n${top}`;
+      }
+    } else {
+      primary = `${primary}\n\n---\n\n${top}`;
+    }
+  }
+  return [primary, corrected].filter(Boolean).map((part) => part.trimEnd()).join('\n\n---\n\n');
 }

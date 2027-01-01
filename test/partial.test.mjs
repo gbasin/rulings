@@ -47,6 +47,7 @@ test('active excerpts are discoverable under the replacement and shown from both
   for (const id of ['source', 'replacement']) {
     const shown = execFileSync(process.execPath, [CLI, 'show', id], { cwd: r.root, encoding: 'utf8' });
     assert.match(shown, /Partial supersession: source → replacement \(active\)\n\n> keep the amber footer/);
+    assert.ok(shown.indexOf('## Partial supersession:') < shown.indexOf('## Words'));
   }
 });
 
