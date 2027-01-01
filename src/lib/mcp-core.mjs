@@ -10,7 +10,7 @@ import { notifyDaemonWarm, searchViaDaemonOrLocal } from './search-daemon.mjs';
 import { readPartialSupersessions } from './partials.mjs';
 import { captureReviewData } from './capture-review.mjs';
 import { audit } from './audit.mjs';
-import { citationNotice, citingReview } from './citations.mjs';
+import { citationNotice, citingReview, formatShow } from './citations.mjs';
 
 const PKG_VERSION = (() => {
   try {
@@ -344,11 +344,11 @@ export function createMcpServer({
       : null;
     const partials = readPartialSupersessions(r).filter(({ source, replacement }) => source === id || replacement === id);
     const excerpts = partials.map(({ source, replacement, excerpts: lines, active }) => [
-      `## Partial supersession: ${source} → ${replacement} (${active ? 'active' : 'historical'})`,
+      `## Partial supersession: ${source} → ${replacement} (${active ? 'active' : 'historical'}; surviving words from ${source}, computed now, not part of this record)`,
       ...lines.map((excerpt) => `> ${excerpt}`),
     ].join('\n\n'));
     return {
-      text: [original, corrected, ...excerpts, citationNotice(r, id, original)].filter(Boolean).map((part) => part.trimEnd()).join('\n\n---\n\n'),
+      text: formatShow(original, { corrected, excerpts, notice: citationNotice(r, id, original) }),
     };
   }
 

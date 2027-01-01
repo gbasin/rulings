@@ -272,7 +272,7 @@ try {
           reviewError = error;
         }
       }
-      const { citingReview, formatCitingReview } = await import('../src/lib/citations.mjs');
+      const { citingReview, formatCitingReview, formatCitingReviewSummary } = await import('../src/lib/citations.mjs');
       const citing = citingReview(r, targetIds);
       if (json) {
         out(JSON.stringify({
@@ -283,6 +283,7 @@ try {
           ...(citing ? { citingReview: citing } : {}),
           captureReview: reviewError ? { error: reviewError.message, leads: [] } : reviewData,
         }, null, 2));
+        if (citing) console.error(formatCitingReviewSummary(citing));
         break;
       }
       const supNote = targetIds.length ? ` (superseded ${targetIds.join(', ')})` : '';
@@ -412,11 +413,11 @@ try {
       const id = basename(p, '.md');
       const partials = readPartialSupersessions(r).filter(({ source, replacement }) => source === id || replacement === id);
       const excerpts = partials.map(({ source, replacement, excerpts, active }) => [
-        `## Partial supersession: ${source} → ${replacement} (${active ? 'active' : 'historical'})`,
+        `## Partial supersession: ${source} → ${replacement} (${active ? 'active' : 'historical'}; surviving words from ${source}, computed now, not part of this record)`,
         ...excerpts.map((excerpt) => `> ${excerpt}`),
       ].join('\n\n'));
-      const { citationNotice } = await import('../src/lib/citations.mjs');
-      out([original, corrected, ...excerpts, citationNotice(r, id, original)].filter(Boolean).map((part) => part.trimEnd()).join('\n\n---\n\n'));
+      const { citationNotice, formatShow } = await import('../src/lib/citations.mjs');
+      out(formatShow(original, { corrected, excerpts, notice: citationNotice(r, id, original) }));
       break;
     }
     case 'status': {

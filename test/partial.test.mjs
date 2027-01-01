@@ -46,7 +46,8 @@ test('active excerpts are discoverable under the replacement and shown from both
   assert.match(formatResult(res), quote);
   for (const id of ['source', 'replacement']) {
     const shown = execFileSync(process.execPath, [CLI, 'show', id], { cwd: r.root, encoding: 'utf8' });
-    assert.match(shown, /Partial supersession: source → replacement \(active\)\n\n> keep the amber footer/);
+    assert.match(shown, /Partial supersession: source → replacement \(active; surviving words from source, computed now, not part of this record\)\n\n> keep the amber footer/);
+    assert.ok(shown.indexOf('## Partial supersession:') < shown.indexOf('## Words'));
   }
 });
 
@@ -69,5 +70,5 @@ test('excerpts become historical when the replacement is withdrawn', (t) => {
   assert.deepEqual(check(r), []);
   assert.equal(loadIndex(r).docs.find((d) => d.name === 'replacement').partials.length, 0);
   const shown = execFileSync(process.execPath, [CLI, 'show', 'source'], { cwd: r.root, encoding: 'utf8' });
-  assert.match(shown, /Partial supersession: source → replacement \(historical\)/);
+  assert.match(shown, /Partial supersession: source → replacement \(historical; surviving words from source, computed now, not part of this record\)/);
 });

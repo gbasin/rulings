@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { citingReview, retiredCitations } from '../src/lib/citations.mjs';
+import { citingReview, formatCitingReviewSummary, retiredCitations } from '../src/lib/citations.mjs';
 import { renderRecord } from '../src/lib/record.mjs';
 import { createMcpServer } from '../src/lib/mcp-core.mjs';
 
@@ -114,7 +114,9 @@ test('superseding a ruling lists the rulings that cite it, in the CLI and over M
   assert.equal(text.status, 0, text.stderr);
   assert.match(text.stderr, new RegExp(`${D} cites ${A} in Reading: Jobs stay in Postgres`));
   assert.doesNotMatch(text.stderr, new RegExp(`${C} cites`));
-  assert.match(run(cli, ['show', D]).stdout, /status: in force[\s\S]*## Cites rulings no longer in force/);
+  const cliShown = run(cli, ['show', D]).stdout;
+  assert.match(cliShown, /status: in force[\s\S]*## Cites rulings no longer in force[\s\S]*## Reading/);
+  assert.ok(cliShown.split('\n').slice(0, 15).some((line) => line.startsWith('## Cites rulings no longer in force')));
   assert.doesNotMatch(run(cli, ['show', C]).stdout, /no longer in force/);
   const report = JSON.parse(run(cli, ['audit', '--json']).stdout);
   assert.deepEqual(report.citations.map(({ id, cites }) => [id, cites[0].id]), [[D, A]]);
@@ -132,9 +134,41 @@ test('superseding a ruling lists the rulings that cite it, in the CLI and over M
   const mcp = ledger(t, files);
   const recorded = JSON.parse(await call(mcp, 'rulings_record', { ...record, supersedes: [A], no_push: true }));
   assert.deepEqual(recorded.citingReview.rulings.map((x) => x.id), [D]);
-  assert.match(await call(mcp, 'rulings_show', { id: D }), /## Cites rulings no longer in force/);
+  const mcpShown = await call(mcp, 'rulings_show', { id: D });
+  assert.match(mcpShown, /status: in force[\s\S]*## Cites rulings no longer in force[\s\S]*## Reading/);
+  assert.ok(mcpShown.split('\n').slice(0, 15).some((line) => line.startsWith('## Cites rulings no longer in force')));
   const other = JSON.parse(await call(mcp, 'rulings_status', { id: C, status: 'withdrawn', no_push: true }));
   assert.equal('citingReview' in other, false, 'silent when nothing cites it');
+});
+
+test('record --json emits a one-line stderr alert only when citingReview is non-empty, and keeps corrections at the bottom', (t) => {
+  const files = { [A]: doc('in force', '## Words\n\n> Postgres only'), [C]: doc('in force', '## Words\n\n> Unrelated'), [D]: doc('in force', `## Reading (x)\n\nJobs stay in Postgres (${A}).`) };
+  const repo = ledger(t, files);
+  const withHit = run(repo, ['record', '-', '--supersedes', A, '--json', '--no-push'], JSON.stringify(record));
+  assert.equal(withHit.status, 0, withHit.stderr);
+  const parsedHit = JSON.parse(withHit.stdout);
+  assert.deepEqual(parsedHit.citingReview.rulings.map((x) => x.id), [D]);
+  assert.equal(withHit.stderr.trim().split('\n').length, 1);
+  assert.match(withHit.stderr, new RegExp(`^citingReview: 1 ruling in force cites a retired ruling: ${D} \\(cites ${A} in Reading\\)\\. Read with show <id>\\.\n$`));
+
+  const withoutHit = run(repo, ['record', '-', '--supersedes', C, '--json', '--no-push'], JSON.stringify({ ...record, message: 'm2', words: 'Unrelated replacement' }));
+  assert.equal(withoutHit.status, 0, withoutHit.stderr);
+  const parsedMiss = JSON.parse(withoutHit.stdout);
+  assert.equal('citingReview' in parsedMiss, false);
+  assert.equal(withoutHit.stderr, '');
+
+  const many = Array.from({ length: 7 }, (_, i) => ({ id: `r-2026010${i + 1}-00000${i + 1}`, cites: [{ id: A, section: 'Reading' }] }));
+  assert.match(formatCitingReviewSummary({ rulings: many }), /^citingReview: 7 rulings in force cite a retired ruling: .*, \+2 more\. Read with show <id>\.$/);
+  assert.equal(formatCitingReviewSummary({ error: 'boom', rulings: [] }), 'citingReview: could not be checked (boom)');
+  assert.equal(formatCitingReviewSummary({ error: 'Command failed: git\nfatal: bad dir\n', rulings: [] }), 'citingReview: could not be checked (Command failed: git fatal: bad dir)');
+
+  mkdirSync(join(repo, 'corrections'));
+  writeFileSync(join(repo, 'corrections', `${D}.md`), '# Capture correction\n\nFixed pointer.\n');
+  const shown = run(repo, ['show', D]).stdout;
+  const noticePos = shown.indexOf('## Cites rulings no longer in force');
+  const readingPos = shown.indexOf('## Reading');
+  const correctionPos = shown.indexOf('# Capture correction');
+  assert.ok(noticePos >= 0 && readingPos > noticePos && correctionPos > readingPos);
 });
 
 test('withdrawing through status lists citing rulings; a non-retiring status does not', (t) => {
