@@ -160,6 +160,7 @@ test('record --json emits a one-line stderr alert only when citingReview is non-
   const many = Array.from({ length: 7 }, (_, i) => ({ id: `r-2026010${i + 1}-00000${i + 1}`, cites: [{ id: A, section: 'Reading' }] }));
   assert.match(formatCitingReviewSummary({ rulings: many }), /^citingReview: 7 rulings in force cite a retired ruling: .*, \+2 more\. Read with show <id>\.$/);
   assert.equal(formatCitingReviewSummary({ error: 'boom', rulings: [] }), 'citingReview: could not be checked (boom)');
+  assert.equal(formatCitingReviewSummary({ error: 'Command failed: git\nfatal: bad dir\n', rulings: [] }), 'citingReview: could not be checked (Command failed: git fatal: bad dir)');
 
   mkdirSync(join(repo, 'corrections'));
   writeFileSync(join(repo, 'corrections', `${D}.md`), '# Capture correction\n\nFixed pointer.\n');

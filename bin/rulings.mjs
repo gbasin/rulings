@@ -413,7 +413,7 @@ try {
       const id = basename(p, '.md');
       const partials = readPartialSupersessions(r).filter(({ source, replacement }) => source === id || replacement === id);
       const excerpts = partials.map(({ source, replacement, excerpts, active }) => [
-        `## Partial supersession: ${source} → ${replacement} (${active ? 'active' : 'historical'})`,
+        `## Partial supersession: ${source} → ${replacement} (${active ? 'active' : 'historical'}; surviving words from ${source}, computed now, not part of this record)`,
         ...excerpts.map((excerpt) => `> ${excerpt}`),
       ].join('\n\n'));
       const { citationNotice, formatShow } = await import('../src/lib/citations.mjs');

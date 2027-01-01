@@ -344,7 +344,7 @@ export function createMcpServer({
       : null;
     const partials = readPartialSupersessions(r).filter(({ source, replacement }) => source === id || replacement === id);
     const excerpts = partials.map(({ source, replacement, excerpts: lines, active }) => [
-      `## Partial supersession: ${source} → ${replacement} (${active ? 'active' : 'historical'})`,
+      `## Partial supersession: ${source} → ${replacement} (${active ? 'active' : 'historical'}; surviving words from ${source}, computed now, not part of this record)`,
       ...lines.map((excerpt) => `> ${excerpt}`),
     ].join('\n\n'));
     return {

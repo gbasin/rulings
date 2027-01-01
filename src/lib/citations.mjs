@@ -110,14 +110,14 @@ export function formatCitingReview(review) {
 // One-line summary for stderr in --json mode so batch CLI callers that inspect stderr or pipe stdout still see it.
 export function formatCitingReviewSummary(review) {
   if (!review) return '';
-  if (review.error) return `citingReview: could not be checked (${review.error})`;
+  if (review.error) return `citingReview: could not be checked (${String(review.error).replace(/\s+/g, ' ').trim()})`;
   const total = review.rulings.length;
   const shown = review.rulings.slice(0, 5).map(({ id, cites }) => `${id} (cites ${cites[0].id} in ${cites[0].section})`);
   const more = total > shown.length ? `, +${total - shown.length} more` : '';
   return `citingReview: ${total} ruling${total === 1 ? '' : 's'} in force cite${total === 1 ? 's' : ''} a retired ruling: ${shown.join(', ')}${more}. Read with show <id>.`;
 }
 
-// Appended to a ruling when it is shown, so the reader learns of it before relying on the text.
+// Shown near the top of a ruling so the reader learns of it before relying on the text.
 export function citationNotice(r, id, src) {
   const cites = retiredCitationsIn(r, id, src);
   if (!cites.length) return null;
