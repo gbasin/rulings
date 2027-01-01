@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.2](https://github.com/gbasin/rulings/compare/v0.6.1...v0.6.2) (2027-01-01)
+
+
+### Bug Fixes
+
+* place show notices before body sections and alert stderr on --json citingReview ([#29](https://github.com/gbasin/rulings/issues/29)) ([4343fc2](https://github.com/gbasin/rulings/commit/4343fc266790517d86f3d983074b682b468c4eb8))
+
 ## [0.6.1](https://github.com/gbasin/rulings/compare/v0.6.0...v0.6.1) (2026-12-29)
 
 
