@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { citingReview, formatCitingReviewSummary, retiredCitations } from '../src/lib/citations.mjs';
+import { citingReview, formatCitingReviewSummary, formatShow, retiredCitations } from '../src/lib/citations.mjs';
 import { renderRecord } from '../src/lib/record.mjs';
 import { createMcpServer } from '../src/lib/mcp-core.mjs';
 
@@ -182,4 +182,53 @@ test('a failed lookup is reported, not thrown, because the ruling is already com
   const review = citingReview({ root: missing, rulings: join(missing, 'rulings') }, [A]);
   assert.ok(review.error);
   assert.deepEqual(review.rulings, []);
+});
+
+test('formatShow handles empty preamble, no section heading, missing frontmatter, and excerpts with a notice together', () => {
+  const notice = '## Cites rulings no longer in force\n\n- old';
+  const excerpt = '## Partial supersession: old → new\n\n> kept';
+
+  const emptyPreamble = formatShow('---\nstatus: in force\n---\n\n## Words\n\n> hi\n', { notice });
+  assert.match(emptyPreamble, /^---\nstatus: in force\n---\n\n## Cites rulings no longer in force[\s\S]*\n\n---\n\n## Words\n\n> hi$/);
+
+  const noHeading = formatShow('---\nstatus: in force\n---\nJust a line.\n', { notice });
+  assert.equal(noHeading, `---\nstatus: in force\n---\nJust a line.\n\n---\n\n${notice}`);
+
+  const noFrontmatter = formatShow('Plain text without header\n', { notice });
+  assert.equal(noFrontmatter, `Plain text without header\n\n---\n\n${notice}`);
+
+  const combined = formatShow('---\nstatus: in force\n---\n# Ruling\n\n## Words\n\n> new\n', {
+    excerpts: [excerpt],
+    notice,
+    corrected: '# Capture correction\n\nFixed pointer.\n',
+  });
+  const partialPos = combined.indexOf('## Partial supersession:');
+  const noticePos = combined.indexOf('## Cites rulings no longer in force');
+  const wordsPos = combined.indexOf('## Words');
+  const correctionPos = combined.indexOf('# Capture correction');
+  assert.ok(partialPos >= 0 && partialPos < noticePos && noticePos < wordsPos && wordsPos < correctionPos);
+});
+
+test('MCP rulings_show orders partial-supersession excerpts and citation notices before body sections and corrections at the bottom', async (t) => {
+  const repo = ledger(t, {
+    [A]: doc(`superseded by ${B}`, '## Words\n\n> drop old part, keep surviving rule\n\n## Record\n\n- format: record-v1'),
+    [B]: doc('in force', `## Words\n\n> new rule\n\n## Reading (x)\n\nBuilds on ${C}.\n\n## Record\n\n- format: record-v1`),
+    [C]: doc('withdrawn', '## Words\n\n> gone'),
+  });
+  mkdirSync(join(repo, 'partial-supersessions'));
+  writeFileSync(join(repo, 'partial-supersessions', `${A}.json`), JSON.stringify({ replacement: B, excerpts: ['keep surviving rule'] }));
+  mkdirSync(join(repo, 'corrections'));
+  writeFileSync(join(repo, 'corrections', `${B}.md`), '# Capture correction\n\nFixed pointer.\n');
+  git(repo, 'add', '.');
+  git(repo, 'commit', '-qm', 'partial and correction');
+
+  const server = createMcpServer({ repoRoot: repo });
+  const res = await server.handleMessage({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'rulings_show', arguments: { id: B } } });
+  await server.close?.();
+  const shown = res.result.content[0].text;
+  const partialPos = shown.indexOf('## Partial supersession:');
+  const noticePos = shown.indexOf('## Cites rulings no longer in force');
+  const readingPos = shown.indexOf('## Reading');
+  const correctionPos = shown.indexOf('# Capture correction');
+  assert.ok(partialPos >= 0 && partialPos < noticePos && noticePos < readingPos && readingPos < correctionPos);
 });
